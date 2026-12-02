@@ -12,7 +12,8 @@ const ALBUMS = Object.freeze([
   {
     "id": "memorias_santuario",
     "titulo": "Memorias del Santuario y Tokio",
-    "precio": 25,
+    "precio": 0,
+    "gratis": true,
     "fotos": [
       {
         "n": 1,
@@ -95,6 +96,8 @@ function publicAlbums() {
     id: a.id,
     titulo: a.titulo,
     precio: a.precio,
+    gratis: Boolean(a.gratis || a.precio === 0),
+    publicBase: (a.gratis || a.precio === 0) ? 'assets/escenarios' : null,
     item: itemId(a.id),
     fotos: a.fotos.map((f) => ({ n: f.n, titulo: f.titulo, mini: `assets/albums/${a.id}/${f.n}.jpg` })),
   }));

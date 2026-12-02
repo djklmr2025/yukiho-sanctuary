@@ -12,7 +12,8 @@ const albums = require('../api/_lib/albums.js');
 const wallet = require('../api/wallet.js');
 const album = require('../api/album.js');
 
-const ALBUM = albums.ALBUMS[0];
+const ALBUM = albums.ALBUMS.find((a) => !a.gratis && a.precio > 0);
+const FREE_ALBUM = albums.ALBUMS.find((a) => a.gratis || a.precio === 0);
 const ITEM = albums.itemId(ALBUM.id);
 const JPEG_MAGIC = [0xff, 0xd8, 0xff];
 
@@ -114,3 +115,15 @@ test('cross-site callers are refused', async () => {
   const res = await photo(token, ALBUM.id, '1', { 'sec-fetch-site': 'cross-site' });
   assert.equal(res.statusCode, 403);
 });
+
+test('free house scenario album (memorias_santuario) is unlocked for signed-in players without AMR', async () => {
+  const token = freshPlayer();
+  assert.ok(FREE_ALBUM);
+  assert.equal(FREE_ALBUM.id, 'memorias_santuario');
+  assert.equal(FREE_ALBUM.precio, 0);
+  const res = await photo(token, FREE_ALBUM.id, '1');
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers['content-type'], 'image/jpeg');
+  assert.deepEqual([...res.body.subarray(0, 3)], JPEG_MAGIC);
+});
+

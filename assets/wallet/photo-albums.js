@@ -32,7 +32,7 @@
     overlay.append(view);
   }
 
-  function tile(album, foto, unlocked) {
+  function tile(album, foto, unlocked, isFreeHouse = false) {
     const cell = el('button', unlocked ? 'alb-tile' : 'alb-tile alb-locked');
     cell.type = 'button';
     cell.title = foto.titulo;
@@ -41,6 +41,14 @@
     img.src = foto.mini;
     cell.append(img);
     if (!unlocked) { cell.disabled = true; cell.append(el('span', 'alb-lock', '🔒')); return cell; }
+    if (isFreeHouse) {
+      const base = album.publicBase || 'assets/escenarios';
+      const fullUrl = `${base}/${foto.n}.jpg`;
+      img.src = fullUrl;
+      cell.classList.add('alb-ready');
+      cell.onclick = () => zoom(fullUrl, foto.titulo);
+      return cell;
+    }
     window.AmrWallet.photo(album.id, foto.n).then((url) => {
       photoUrls.push(url);
       img.src = url;
@@ -55,9 +63,11 @@
     const head = el('div', 'alb-head');
     const grid = el('div', 'alb-grid');
     const paint = () => {
-      const unlocked = window.AmrWallet.owns(album.item);
+      const isFreeHouse = Boolean(album.gratis || album.precio === 0 || album.id === 'memorias_santuario');
+      const unlocked = isFreeHouse || window.AmrWallet.owns(album.item);
       head.replaceChildren(el('span', 'alb-name', album.titulo));
-      grid.replaceChildren(...album.fotos.map((foto) => tile(album, foto, unlocked)));
+      grid.replaceChildren(...album.fotos.map((foto) => tile(album, foto, unlocked, isFreeHouse)));
+      if (isFreeHouse) { head.append(el('span', 'alb-owned', '🏠 Escenarios de la casa · Desbloqueado')); return; }
       if (unlocked) { head.append(el('span', 'alb-owned', '✓ Desbloqueado')); return; }
       const buy = el('button', 'apt-toggle', `🔓 ${album.precio} AMR`);
       buy.type = 'button';

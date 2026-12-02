@@ -24,12 +24,14 @@ module.exports = async function handler(req, res) {
   const file = album && photoFile(album, query.f);
   if (!file) return fail(res, 404, 'esa foto no existe');
 
-  let wallet;
-  try { wallet = await getLedger().getWallet(session.uid, session.email); } catch (err) {
-    console.error('album ledger', err && err.message);
-    return fail(res, 503, 'La billetera no está disponible ahora; intenta más tarde.');
+  if (!album.gratis && album.precio > 0) {
+    let wallet;
+    try { wallet = await getLedger().getWallet(session.uid, session.email); } catch (err) {
+      console.error('album ledger', err && err.message);
+      return fail(res, 503, 'La billetera no está disponible ahora; intenta más tarde.');
+    }
+    if (!wallet.owned.includes(itemId(album.id))) return fail(res, 403, 'Desbloquea este álbum para ver sus fotos.');
   }
-  if (!wallet.owned.includes(itemId(album.id))) return fail(res, 403, 'Desbloquea este álbum para ver sus fotos.');
 
   try {
     const photo = await fs.readFile(file);

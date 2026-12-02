@@ -1763,7 +1763,13 @@
   </div>
 
   <div class="user-nav">
-        <button class="nav-btn" onclick="openPassportModal()" style="border-color:#38bdf8; color:#7dd3fc;">
+    <button class="nav-btn" id="btnRoleplayNina" onclick="if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && window.RoleplayBridge) { RoleplayBridge.toggle(); } else if (window.CoopCloudClient) { CoopCloudClient.openModeModal(); }" style="border-color:#38bdf8; color:#bae6fd;">
+      🤖 Modo: Player vs IA
+    </button>
+    <button class="nav-btn" id="btnGameNotifications" onclick="window.CoopCloudClient && CoopCloudClient.openNotificationsModal()" style="border-color:#38bdf8; color:#bae6fd;">
+      🔔 Avisos del Juego
+    </button>
+    <button class="nav-btn" onclick="openPassportModal()" style="border-color:#38bdf8; color:#7dd3fc;">
       💳 ARKAIOS Passport
     </button>
     <button class="nav-btn" onclick="openCollectionModal()" style="border-color:#c084fc; color:#e9d5ff;">
@@ -2296,6 +2302,8 @@
 <script src="assets/apartment/life-routine.js"></script>
 <script src="assets/apartment/apartment-map.js"></script>
 <script src="assets/apartment/life-sim.js"></script>
+<script src="assets/apartment/roleplay-bridge-client.js"></script>
+<script src="assets/apartment/coop-cloud-client.js"></script>
 <script src="assets/wallet/amr-wallet.js"></script>
 <script src="assets/wallet/special-scenes.js"></script>
 <script src="assets/wallet/photo-albums.js"></script>
@@ -2704,6 +2712,8 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   loadUserStory();
+  if (window.RoleplayBridge) RoleplayBridge.init();
+  if (window.CoopCloudClient) CoopCloudClient.init();
   startPlaytimeTimer();
 
   if (hasValidSession) {
@@ -2980,6 +2990,12 @@ function renderOptions(opts) {
 // ── PROCESAMIENTO CON POLLINATIONS OPENAI ─────────────────────
 async function choose(text) {
   if (userState.busy) return;
+  if (window.RoleplayBridge && RoleplayBridge.isActive()) {
+    return RoleplayBridge.sendPlayerTurn(text);
+  }
+  if (window.CoopCloudClient && CoopCloudClient.isActive()) {
+    return CoopCloudClient.sendTurn(text);
+  }
   setBusy(true);
 
   try {

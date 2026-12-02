@@ -160,7 +160,7 @@
   const ROOM_ALIASES = { maquinas_expendedoras: 'maquinas', expendedoras: 'maquinas', tienda: 'tiendita', panaderia: 'tiendita', recepcion: 'lobby', trabajo: 'oficina', salon_de_clases: 'salon', aula: 'salon', casilleros: 'pasillo', lobby: 'lobby' };
   const HOME_ALIASES = {
     terrace: 'terraza', balcon: 'terraza', balcony: 'terraza', kitchen: 'cocina', cocineta: 'cocina', bedroom: 'recamara', dormitorio: 'recamara', cuarto: 'recamara',
-    living: 'sala', living_room: 'sala', comedor: 'sala', sala_comedor: 'sala', estancia: 'sala', bathroom: 'bano_tina', bano: 'bano_tina', bano_con_tina: 'bano_tina',
+    living: 'sala', living_room: 'sala', comedor: 'comedor', dining: 'comedor', mesa_comedor: 'comedor', sala_comedor: 'sala', estancia: 'sala', bathroom: 'bano_tina', bano: 'bano_tina', bano_con_tina: 'bano_tina',
     bano_de_la_recamara: 'bano_recamara', lavanderia: 'azotehuela', laundry: 'azotehuela', patio_de_servicio: 'azotehuela',
   };
   const AREA_ALIASES = { planta_1: 'planta_baja', planta1: 'planta_baja', primer_piso: 'planta_baja', edificio: 'planta_baja', zona_hotelera: 'hotel', trabajo: 'hotel', zona_escolar: 'universidad', zona_universitaria: 'universidad', escuela: 'universidad', uni: 'universidad', campus: 'universidad', facultad: 'universidad', depa: HOME, departamento: HOME, casa: HOME };
