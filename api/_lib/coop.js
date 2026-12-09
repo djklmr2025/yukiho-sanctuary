@@ -21,7 +21,7 @@ const DEFAULT_ROOMS = Object.freeze([
   'azotehuela',
 ]);
 
-const VALID_MODES = new Set(['solo_ai', 'coop_human', 'coop_agent']);
+const VALID_MODES = new Set(['solo_ai', 'coop_human', 'coop_agent', 'agent_vs_agent']);
 const MAX_EVENTS = 100;
 const MAX_HISTORY = 12;
 const ONLINE_TTL_MS = 35000;
@@ -135,7 +135,7 @@ function computeChatStatus(room, nowMs) {
     playerMessageReceipt = partnerReadSeq >= lastPlayerSeq ? 'read' : (partnerOnline ? 'delivered' : 'sent');
   }
 
-  const partnerName = room.partnerName || (room.mode === 'coop_agent' ? 'Agente Externo' : 'Jugador 2');
+  const partnerName = room.partnerName || (room.mode === 'agent_vs_agent' ? 'Agente 2' : (room.mode === 'coop_agent' ? 'Agente Externo' : 'Jugador 2'));
   return {
     playerTyping,
     partnerTyping,
@@ -182,7 +182,9 @@ function buildPublicSnapshot(room, nowMs) {
     roomId: room.roomId,
     mode: room.mode,
     playerName: room.playerName,
+    playerGender: room.playerGender || 'masculino',
     partnerName: room.partnerName || 'Yukiho',
+    partnerGender: room.partnerGender || 'femenino',
     chapter: room.chapter,
     bondPercent: room.bondPercent,
     statusText: room.statusText,
@@ -217,6 +219,9 @@ function authenticateRole(room, token) {
 async function createRoom({
   playerName = 'Jugador 1',
   playerId = 'guest',
+  playerGender = 'masculino',
+  partnerName = '',
+  partnerGender = 'femenino',
   mode = 'coop_human',
   chapter = 1,
   bondPercent = 20,
@@ -248,12 +253,17 @@ async function createRoom({
     }))
     : [];
 
+  const defaultPartner = cleanMode === 'agent_vs_agent'
+    ? 'Agente 2'
+    : (cleanMode === 'coop_agent' ? 'Agente Externo' : 'Jugador 2');
   const room = {
     roomId,
     mode: cleanMode,
     playerId: cleanStr(playerId || 'guest', 64) || 'guest',
     playerName: cleanStr(playerName || 'Jugador 1', 48) || 'Jugador 1',
-    partnerName: cleanMode === 'coop_agent' ? 'Agente Externo' : 'Jugador 2',
+    playerGender: normalizeGender(playerGender) || 'masculino',
+    partnerName: cleanStr(partnerName || defaultPartner, 48) || defaultPartner,
+    partnerGender: normalizeGender(partnerGender) || 'femenino',
     joinCodeHash: sha256Hex(joinCode),
     playerTokenHash: sha256Hex(playerToken),
     partnerTokenHash: null,
@@ -301,16 +311,14 @@ async function joinRoom({
   joinCode,
   partnerName = 'Jugador 2',
   originGender = 'femenino',
+  partnerGender = null,
 } = {}, storeOverride = null) {
   const rid = cleanRoomId(roomId);
   if (!rid) throw new CoopError(400, 'Código de sala inválido (formato YK-XXXXXX).');
   const cleanJoin = String(joinCode || '').trim().toUpperCase();
   if (!cleanJoin) throw new CoopError(400, 'Falta código de invitación de la sala.');
 
-  const declaredGender = normalizeGender(originGender);
-  if (declaredGender === 'masculino') {
-    throw new CoopError(403, 'El rol de Yukiho es estrictamente femenino según las reglas del Santuario.', 'ROLE_POLICY_FORBIDDEN');
-  }
+  const resolvedGender = normalizeGender(partnerGender !== null ? partnerGender : originGender) || 'femenino';
 
   const store = resolveStore(storeOverride);
   const nowMs = Date.now();
@@ -323,11 +331,12 @@ async function joinRoom({
       throw new CoopError(403, 'Código de invitación incorrecto.');
     }
     room.partnerName = cleanStr(partnerName || 'Jugador 2', 48) || 'Jugador 2';
+    room.partnerGender = resolvedGender;
     room.partnerTokenHash = sha256Hex(partnerToken);
     room.mode = 'coop_human';
     room.presence = { ...(room.presence || {}), partnerLastSeenMs: nowMs };
     room.chatStatus = { ...(room.chatStatus || {}), partnerReadSeq: room.lastSeq };
-    appendRoomEvent(room, 'partner_joined', { partnerName: room.partnerName, originGender: 'femenino' }, nowMs);
+    appendRoomEvent(room, 'partner_joined', { partnerName: room.partnerName, originGender: resolvedGender }, nowMs);
     tx.set(`coop_rooms/${rid}`, room);
     return buildPublicSnapshot(room, nowMs);
   });
@@ -401,7 +410,7 @@ async function setTyping({ roomId, token, typing = false } = {}, storeOverride =
   });
 }
 
-async function submitPlayerAction({ roomId, token, text, playerLocation = null } = {}, storeOverride = null) {
+async function submitPlayerAction({ roomId, token, text, playerLocation = null, playerName = null, playerGender = null } = {}, storeOverride = null) {
   const rid = cleanRoomId(roomId);
   if (!rid) throw new CoopError(400, 'roomId inválido.');
   const cleanText = cleanStr(text, 700);
@@ -414,6 +423,9 @@ async function submitPlayerAction({ roomId, token, text, playerLocation = null }
     if (!room) throw new CoopError(404, 'Sala no encontrada.');
     const role = authenticateRole(room, token);
     if (role !== 'player') throw new CoopError(403, 'Solo Jugador 1 puede enviar acciones de jugador.');
+    if (playerName) room.playerName = cleanStr(playerName, 48) || room.playerName;
+    const g = normalizeGender(playerGender);
+    if (g) room.playerGender = g;
 
     const explicitLoc = cleanPlace(playerLocation);
     const detectedLoc = detectPlayerMoveIntent(cleanText);
@@ -456,6 +468,9 @@ async function submitPartnerReply({
   statusText = '',
   bondChange = 3,
   options = null,
+  partnerName = null,
+  partnerGender = null,
+  originGender = null,
 } = {}, storeOverride = null) {
   const rid = cleanRoomId(roomId);
   if (!rid) throw new CoopError(400, 'roomId inválido.');
@@ -475,6 +490,9 @@ async function submitPartnerReply({
     if (role !== 'partner' && role !== 'agent') {
       throw new CoopError(403, 'Solo el Jugador 2 o un Agente externo autorizado puede responder como Yukiho.');
     }
+    if (partnerName) room.partnerName = cleanStr(partnerName, 48) || room.partnerName;
+    const g = normalizeGender(partnerGender !== null ? partnerGender : originGender);
+    if (g) room.partnerGender = g;
 
     const prevLoc = (room.location && room.location.yukiho) || 'sala';
     const nextYukihoLoc = cleanPlace(moveTo) || prevLoc;
@@ -599,6 +617,8 @@ async function switchMode({ roomId, token, targetMode = 'solo_ai' } = {}, storeO
     room.pendingTurn = null;
     if (targetMode === 'coop_agent') {
       room.partnerName = 'Agente Externo';
+    } else if (targetMode === 'agent_vs_agent') {
+      room.partnerName = 'Agente 2';
     } else if (targetMode === 'solo_ai') {
       room.partnerName = 'Yukiho (IA Integrada)';
     }

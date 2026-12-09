@@ -48,6 +48,10 @@
   let pendingSinceMs = null;
   let waitingOnNina = false;
   let statusNotice = 'Listo · Rol con Nina desactivado.';
+  let roles = {
+    player_one: { displayName: 'Player One', originGender: 'masculino', kind: 'agent' },
+    yukiho: { displayName: 'Nina', originGender: 'femenino', kind: 'agent' },
+  };
   let presence = {
     playerOnline: true,
     agentOnline: false,
@@ -182,16 +186,25 @@
     }
   }
 
+  function roleBadgeText(slotObj, fallbackName) {
+    const icon = (slotObj && slotObj.kind === 'agent') ? '🤖 ' : '';
+    const gIcon = (slotObj && (slotObj.characterGender || slotObj.originGender) === 'femenino') ? '♀️' : '♂️';
+    const name = (slotObj && (slotObj.characterName || slotObj.displayName)) || fallbackName;
+    return `${icon}${gIcon} ${name}`;
+  }
+
   function updateCoplayTimerEl() {
+    const p1 = roles.player_one || { displayName: 'Player One', originGender: 'masculino', kind: 'agent' };
+    const p2 = roles.yukiho || { displayName: 'Nina', originGender: 'femenino', kind: 'agent' };
     const pPill = document.getElementById('rpPlayerPill');
     if (pPill) {
       pPill.className = 'rp-pill' + (presence.playerOnline ? ' is-on' : '');
-      pPill.textContent = presence.playerOnline ? '🟢 ♂️ Tú (Player One)' : '⚪ ♂️ Tú desconectado';
+      pPill.textContent = (presence.playerOnline ? '🟢 ' : '⚪ ') + roleBadgeText(p1, 'Player One') + (presence.playerOnline ? '' : ' desconectado');
     }
     const aPill = document.getElementById('rpAgentPill');
     if (aPill) {
       aPill.className = 'rp-pill' + (presence.agentOnline ? ' is-on' : '');
-      aPill.textContent = presence.agentOnline ? '🟢 ♀️ Nina (Yukiho)' : '⏳ ♀️ Nina aún no conecta';
+      aPill.textContent = (presence.agentOnline ? '🟢 ' : '⏳ ') + roleBadgeText(p2, 'Nina') + (presence.agentOnline ? '' : ' en espera');
     }
     updatePendingWaitEl();
     const el = document.getElementById('rpCoplayTimer');
@@ -351,9 +364,12 @@
     const top = document.createElement('div');
     top.className = 'rp-hud-top';
 
+    const p1 = roles.player_one || { displayName: 'Player One', originGender: 'masculino', kind: 'agent' };
+    const p2 = roles.yukiho || { displayName: 'Nina', originGender: 'femenino', kind: 'agent' };
+    const modeTag = (p1.kind === 'agent' && p2.kind === 'agent') ? 'AI vs AI' : 'Rol en vivo';
     const badge = document.createElement('div');
     badge.className = 'rp-hud-badge';
-    badge.textContent = `🌸 Rol en vivo · ♂️ Player One (${curLoc}) ↔ ♀️ Yukiho (${yukiLoc})`;
+    badge.textContent = `🌸 ${modeTag} · ${roleBadgeText(p1, 'Player One')} (${curLoc}) ↔ ${roleBadgeText(p2, 'Yukiho')} (${yukiLoc})`;
     top.appendChild(badge);
 
     const sub = document.createElement('div');
@@ -366,12 +382,12 @@
     const pPill = document.createElement('span');
     pPill.id = 'rpPlayerPill';
     pPill.className = 'rp-pill' + (presence.playerOnline ? ' is-on' : '');
-    pPill.textContent = presence.playerOnline ? '🟢 ♂️ Tú (Player One)' : '⚪ ♂️ Tú desconectado';
+    pPill.textContent = (presence.playerOnline ? '🟢 ' : '⚪ ') + roleBadgeText(p1, 'Player One') + (presence.playerOnline ? '' : ' desconectado');
 
     const aPill = document.createElement('span');
     aPill.id = 'rpAgentPill';
     aPill.className = 'rp-pill' + (presence.agentOnline ? ' is-on' : '');
-    aPill.textContent = presence.agentOnline ? '🟢 ♀️ Nina (Yukiho)' : '⏳ ♀️ Nina aún no conecta';
+    aPill.textContent = (presence.agentOnline ? '🟢 ' : '⏳ ') + roleBadgeText(p2, 'Nina') + (presence.agentOnline ? '' : ' en espera');
 
     const tPill = document.createElement('span');
     tPill.id = 'rpCoplayTimer';
@@ -810,6 +826,28 @@
 
   function applyBridgeEvent(ev) {
     if (!ev || typeof ev !== 'object') return;
+    if (ev.type === 'role_bound') {
+      roles = {
+        ...roles,
+        [ev.slot]: { ...ev },
+      };
+      renderHud();
+      return;
+    }
+    if (ev.type === 'player_move') {
+      if (typeof userState !== 'undefined' && userState && window.ApartmentMap) {
+        const yLoc = (userState.location && userState.location.yukiho) || 'sala';
+        userState.location = window.ApartmentMap.track(
+          userState,
+          { ubicacion: { yukiho: yLoc, jugador: ev.to } },
+          ''
+        );
+        if (typeof saveUserStory === 'function') saveUserStory(false);
+      }
+      statusNotice = `🤖 ${ev.playerName || ev.actor || 'Jugador 1'} se movió a ${labelForPlace(ev.to)}.`;
+      renderHud();
+      return;
+    }
     if (ev.type === 'character_emote') {
       const targetActor = (ev.role === 'yukiho' || ev.role === 'agent') ? 'yukiho' : 'jugador';
       if (window.ApartmentMap && typeof window.ApartmentMap.showEmote === 'function') {
@@ -857,7 +895,11 @@
     pollingInFlight = true;
     try {
       const readParam = document.visibilityState === 'visible' && lastSeq > 0 ? `&readSeq=${lastSeq}` : '';
-      const data = await apiJson(`/api/roleplay/state?role=player&since=${lastSeq}${readParam}`, 'GET');
+      const pollRole = (roles.player_one && roles.player_one.kind === 'agent') ? 'spectator' : 'player';
+      const data = await apiJson(`/api/roleplay/state?role=${pollRole}&since=${lastSeq}${readParam}`, 'GET');
+      if (data.state && data.state.roles) {
+        roles = { ...roles, ...data.state.roles };
+      }
       if (data.chatStatus) {
         chatStatus = { ...chatStatus, ...data.chatStatus };
       }
@@ -987,7 +1029,10 @@
       statusNotice = '🟢 Conectado con Nina · mueve tu personaje o escribe tu turno.';
       renderHud();
       try {
-        const catchup = await apiJson('/api/roleplay/state?role=player&since=0', 'GET');
+        const catchup = await apiJson('/api/roleplay/state?role=spectator&since=0', 'GET');
+        if (catchup && catchup.state && catchup.state.roles) {
+          roles = { ...roles, ...catchup.state.roles };
+        }
         if (catchup && catchup.presence) {
           presence = { ...presence, ...catchup.presence };
         }

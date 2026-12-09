@@ -107,17 +107,35 @@ function postBusMessage(content, to = 'Nina') {
   req.end();
 }
 
-function notifyBusOnPlayerAction(result) {
+function notifyBusOnPlayerAction(result, activeBridge = null) {
   const turn = result && result.turn;
   if (!turn || !turn.playerText) return;
+  const st = activeBridge ? activeBridge.getState(0, null).state : null;
+  const target = (st && st.roles && st.roles.yukiho && st.roles.yukiho.displayName) || 'Nina';
 
   const content = [
     `🌸 [YUKIHO · TURNO DE ${turn.playerName || 'Player One'}] (${turn.turnId}) en ${turn.playerLocation || 'sala'}:`,
     `"${String(turn.playerText).slice(0, 600)}"`,
-    'Contesta en vivo llamando a `game_say` / `game_move_yukiho`.',
+    'Contesta en vivo llamando a `game_say` / `game_move_yukiho` o POST /api/roleplay/yukiho-say.',
   ].join('\n');
 
-  postBusMessage(content, 'Nina');
+  postBusMessage(content, target);
+}
+
+function notifyBusOnYukihoSay(result, activeBridge = null) {
+  if (!result || !result.ok || !activeBridge) return;
+  const st = activeBridge.getState(0, null).state;
+  const p1 = st && st.roles && st.roles.player_one;
+  if (!p1 || p1.kind !== 'agent') return;
+  const scene = result.event && result.event.scene;
+  const actor = (result.event && result.event.actor) || (st.roles.yukiho && st.roles.yukiho.displayName) || 'Yukiho';
+  const preview = (scene && (scene.dialogue || scene.narration)) || '';
+  const content = [
+    `🌸 [SANTUARIO · RESPUESTA DE ${actor}] (${p1.displayName}, tu turno en ${(result.location && result.location.yukiho) || 'sala'}):`,
+    `"${String(preview).slice(0, 600)}"`,
+    'Contesta con POST /api/roleplay/player-action.',
+  ].join('\n');
+  postBusMessage(content, p1.displayName);
 }
 
 function notifyBusOnChapterClose(result) {
@@ -161,7 +179,7 @@ function loadLatestCheckpointFromDir(bridge, dir) {
   }
 }
 
-function createDevServer({ bridge = null, onPlayerAction = null, onChapterClose = null, checkpointDir = null, responseLogger = null } = {}) {
+function createDevServer({ bridge = null, onPlayerAction = null, onYukihoSay = null, onChapterClose = null, checkpointDir = null, responseLogger = null } = {}) {
   const activeBridge = bridge || createRoleplayBridge({ responseLogger });
   if (checkpointDir && (!bridge || activeBridge.getState(0, null).state.chapter === 1)) {
     loadLatestCheckpointFromDir(activeBridge, checkpointDir);
@@ -214,12 +232,18 @@ function createDevServer({ bridge = null, onPlayerAction = null, onChapterClose 
           if (url.pathname === '/api/roleplay/player-action') {
             const result = activeBridge.submitPlayerAction(body);
             if (typeof onPlayerAction === 'function') {
-              Promise.resolve(onPlayerAction(result)).catch(() => {});
+              Promise.resolve(onPlayerAction(result, activeBridge)).catch(() => {});
             }
             return sendJson(res, 200, result);
           }
           if (url.pathname === '/api/roleplay/yukiho-move') return sendJson(res, 200, activeBridge.submitYukihoMove(body));
-          if (url.pathname === '/api/roleplay/yukiho-say') return sendJson(res, 200, activeBridge.submitYukihoSay(body));
+          if (url.pathname === '/api/roleplay/yukiho-say') {
+            const result = activeBridge.submitYukihoSay(body);
+            if (typeof onYukihoSay === 'function') {
+              Promise.resolve(onYukihoSay(result, activeBridge)).catch(() => {});
+            }
+            return sendJson(res, 200, result);
+          }
           if (url.pathname === '/api/roleplay/emote') return sendJson(res, 200, activeBridge.submitEmote(body));
           if (url.pathname === '/api/roleplay/close-chapter') {
             const result = activeBridge.closeChapter(body || {});
@@ -281,6 +305,7 @@ if (require.main === module) {
   });
   const server = createDevServer({
     onPlayerAction: notifyBusOnPlayerAction,
+    onYukihoSay: notifyBusOnYukihoSay,
     onChapterClose: notifyBusOnChapterClose,
     checkpointDir: path.join(ROOT, 'logs'),
     responseLogger,
@@ -290,4 +315,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createDevServer, notifyBusOnPlayerAction, notifyBusOnChapterClose, loadLatestCheckpointFromDir };
+module.exports = { createDevServer, notifyBusOnPlayerAction, notifyBusOnYukihoSay, notifyBusOnChapterClose, loadLatestCheckpointFromDir };

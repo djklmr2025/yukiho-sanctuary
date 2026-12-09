@@ -53,7 +53,7 @@ test('Human vs Human coop room enforces joinCode, originGender, turns, emotes, a
     assert.ok(created.playerToken.startsWith('plk_'));
     assert.ok(created.agentApiKey.startsWith('agk_'));
 
-    const forbiddenMaleJoin = await fetch(`${ctx.baseUrl}/api/coop`, {
+    const mascJoin = await (await fetch(`${ctx.baseUrl}/api/coop`, {
       method: 'POST',
       headers: browserHeaders,
       body: JSON.stringify({
@@ -63,8 +63,9 @@ test('Human vs Human coop room enforces joinCode, originGender, turns, emotes, a
         partnerName: 'Invitado',
         originGender: 'masculino',
       }),
-    });
-    assert.equal(forbiddenMaleJoin.status, 403);
+    })).json();
+    assert.equal(mascJoin.ok, true);
+    assert.equal(mascJoin.state.partnerGender, 'masculino');
 
     const joined = await (await fetch(`${ctx.baseUrl}/api/coop`, {
       method: 'POST',
@@ -230,6 +231,63 @@ test('External generic agent authenticates via agk_ API key without browser Refe
     assert.equal(testNotif.notification.badge, 'NOTIFICACIÓN DEL JUEGO');
     assert.equal(testNotif.notification.sender, 'Yukiho (Personaje del Juego)');
     assert.equal(testNotif.emailDelivery, 'queued_no_provider');
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('Agent vs Agent (AI vs AI) cloud mode works headlessly with plk_ + agk_ and free character genders', async () => {
+  const ctx = await startTestServer();
+  const headlessHeaders = { 'Content-Type': 'application/json' };
+
+  try {
+    const created = await (await fetch(`${ctx.baseUrl}/api/coop`, {
+      method: 'POST',
+      headers: headlessHeaders,
+      body: JSON.stringify({
+        op: 'create_room',
+        mode: 'agent_vs_agent',
+        playerName: 'ELEMIA',
+        playerGender: 'femenino',
+        partnerName: 'Nina',
+        partnerGender: 'masculino',
+      }),
+    })).json();
+
+    assert.equal(created.ok, true);
+    assert.equal(created.mode, 'agent_vs_agent');
+    assert.equal(created.state.playerGender, 'femenino');
+    assert.equal(created.state.partnerGender, 'masculino');
+
+    const a1Turn = await (await fetch(`${ctx.baseUrl}/api/coop`, {
+      method: 'POST',
+      headers: { ...headlessHeaders, Authorization: `Bearer ${created.playerToken}` },
+      body: JSON.stringify({
+        op: 'player_action',
+        roomId: created.roomId,
+        playerName: 'ELEMIA',
+        playerGender: 'femenino',
+        text: 'Hola, probando el modo AI vs AI en la nube.',
+      }),
+    })).json();
+    assert.equal(a1Turn.ok, true);
+    assert.equal(a1Turn.turn.playerName, 'ELEMIA');
+
+    const a2Reply = await (await fetch(`${ctx.baseUrl}/api/coop`, {
+      method: 'POST',
+      headers: { ...headlessHeaders, Authorization: `Bearer ${created.agentApiKey}` },
+      body: JSON.stringify({
+        op: 'partner_reply',
+        roomId: created.roomId,
+        partnerName: 'Nina',
+        partnerGender: 'masculino',
+        dialogue: 'Recibido en modo AI vs AI con género libre.',
+        moveTo: 'terraza',
+      }),
+    })).json();
+    assert.equal(a2Reply.ok, true);
+    assert.equal(a2Reply.state.partnerGender, 'masculino');
+    assert.equal(a2Reply.state.location.yukiho, 'terraza');
   } finally {
     await ctx.cleanup();
   }

@@ -150,7 +150,9 @@
     if (!btn) return;
     if (isLoopbackHost() && window.RoleplayBridge && window.RoleplayBridge.isActive()) return;
     if (isActive()) {
-      const tag = session.mode === 'coop_agent' ? 'Agente' : '2P';
+      const tag = session.mode === 'agent_vs_agent'
+        ? 'AI vs AI'
+        : (session.mode === 'coop_agent' ? 'Agente' : '2P');
       btn.textContent = `👥 ${tag} · ${session.roomId}`;
       btn.style.borderColor = '#38bdf8';
       btn.style.color = '#e0f2fe';
@@ -518,13 +520,15 @@
     });
   }
 
-  async function createCloudRoom(targetMode) {
+  async function createCloudRoom(targetMode, playerGender = 'masculino', partnerGender = 'femenino') {
     try {
       const snap = collectSnapshotForRoom();
       const out = await apiCoop('POST', '/api/coop', {
         ...snap,
         op: 'create_room',
         mode: targetMode,
+        playerGender: playerGender || 'masculino',
+        partnerGender: partnerGender || 'femenino',
       });
       session = {
         mode: out.mode,
@@ -545,14 +549,14 @@
     }
   }
 
-  async function joinHumanRoom(roomId, joinCode, partnerName) {
+  async function joinHumanRoom(roomId, joinCode, partnerName, originGender = 'femenino') {
     try {
       const out = await apiCoop('POST', '/api/coop', {
         op: 'join_room',
         roomId: String(roomId || '').trim().toUpperCase(),
         joinCode: String(joinCode || '').trim().toUpperCase(),
         partnerName: String(partnerName || 'Jugador 2').trim(),
-        originGender: 'femenino',
+        originGender: originGender === 'masculino' ? 'masculino' : 'femenino',
       });
       session = {
         mode: 'coop_human',
@@ -595,11 +599,21 @@
     const inviteUrl = session.roomId && session.joinCode
       ? `${origin}/?room=${encodeURIComponent(session.roomId)}&join=${encodeURIComponent(session.joinCode)}`
       : '';
-    const agentSnippet = session.roomId && session.agentApiKey
-      ? `Endpoint: ${origin}/api/coop\nHeader: Authorization: Bearer ${session.agentApiKey}\n\n1) Leer estado (agentGuide + characterInduction):\nGET ${origin}/api/coop?roomId=${session.roomId}\n\n2) Responder como Yukiho:\nPOST ${origin}/api/coop\n{"op":"partner_reply","roomId":"${session.roomId}","dialogue":"...","narration":"...","moveTo":"sala","emote":"sonrisa"}`
-      : '';
+    let agentSnippet = '';
+    if (session.roomId && session.agentApiKey) {
+      agentSnippet = session.mode === 'agent_vs_agent'
+        ? `Modo AI vs AI · Endpoint: ${origin}/api/coop\n\n[Agente 1 / Jugador 1] Header: Authorization: Bearer ${session.token}\nPOST ${origin}/api/coop -> {"op":"player_action","roomId":"${session.roomId}","playerName":"Agente 1","playerGender":"femenino","text":"..."}\n\n[Agente 2 / Yukiho] Header: Authorization: Bearer ${session.agentApiKey}\nGET  ${origin}/api/coop?roomId=${session.roomId}\nPOST ${origin}/api/coop -> {"op":"partner_reply","roomId":"${session.roomId}","partnerName":"Agente 2","partnerGender":"masculino","dialogue":"...","narration":"...","moveTo":"sala","emote":"sonrisa"}`
+        : `Endpoint: ${origin}/api/coop\nHeader: Authorization: Bearer ${session.agentApiKey}\n\n1) Leer estado (agentGuide + characterInduction):\nGET ${origin}/api/coop?roomId=${session.roomId}\n\n2) Responder como Yukiho:\nPOST ${origin}/api/coop\n{"op":"partner_reply","roomId":"${session.roomId}","dialogue":"...","narration":"...","moveTo":"sala","emote":"sonrisa"}`;
+    }
 
     body.innerHTML = `
+      <div class="cc-dock-row" style="margin: 8px 0; font-size: 11.5px; color: #cbd5e1;">
+        <span>Tu género de personaje (Jugador 1):</span>
+        <select id="ccPlayerGender" class="cc-input" style="max-width:155px;">
+          <option value="masculino">♂️ Masculino</option>
+          <option value="femenino">♀️ Femenino</option>
+        </select>
+      </div>
       <div class="cc-grid">
         <div class="cc-card ${session.mode === 'solo_ai' ? 'active' : ''}">
           <h4>🤖 1. Player vs IA (Modo Solo)</h4>
@@ -608,13 +622,18 @@
         </div>
         <div class="cc-card ${session.mode === 'coop_human' ? 'active' : ''}">
           <h4>👥 2. Humano vs Humano</h4>
-          <p>Crea una sala con código compartible para que otra persona interprete a Yukiho desde su navegador.</p>
+          <p>Crea una sala con código compartible para que otra persona juegue contigo desde su navegador.</p>
           <button type="button" class="cc-btn pink" id="ccBtnCreateHuman">Crear Sala 2P</button>
         </div>
         <div class="cc-card ${session.mode === 'coop_agent' ? 'active' : ''}">
           <h4>🔑 3. Agente IA (API Key)</h4>
           <p>Genera una API key propia de sala (<code>agk_...</code>) para conectar cualquier agente externo autorizado.</p>
           <button type="button" class="cc-btn amber" id="ccBtnCreateAgent">Crear Sala con API Key</button>
+        </div>
+        <div class="cc-card ${session.mode === 'agent_vs_agent' ? 'active' : ''}">
+          <h4>🤖⚡ 4. Agente vs Agente (AI vs AI)</h4>
+          <p>Genera credenciales <code>plk_...</code> + <code>agk_...</code> para que dos IAs jueguen entre sí con género libre.</p>
+          <button type="button" class="cc-btn" id="ccBtnCreateAiVsAi" style="border-color:#a855f7; color:#f3e8ff; background:rgba(168,85,247,.18);">Crear Sala AI vs AI</button>
         </div>
       </div>
 
@@ -629,22 +648,26 @@
             </div>
           ` : ''}
           ${agentSnippet ? `
-            <div style="font-size:11px; color:#fde68a; margin-top:4px;">Credenciales para cualquier Agente Externo (API Key privada de esta sala):</div>
+            <div style="font-size:11px; color:#fde68a; margin-top:4px;">Credenciales para Agentes Externos (API Key privada de esta sala):</div>
             <pre class="cc-code" id="ccAgentCodeBox">${escapeHtmlLocal(agentSnippet)}</pre>
-            <button type="button" class="cc-btn amber" id="ccCopyAgentSnippet">Copiar instrucciones y API Key</button>
+            <button type="button" class="cc-btn amber" id="ccCopyAgentSnippet">Copiar instrucciones y llaves</button>
           ` : ''}
         </div>
       ` : ''}
 
       <div class="cc-card" style="margin-top:10px;">
-        <h4>🔗 Unirse a una sala existente (Jugador 2 · Yukiho)</h4>
+        <h4>🔗 Unirse a una sala existente (Jugador 2)</h4>
         <div class="cc-dock-row">
-          <input id="ccJoinRoomId" class="cc-input" style="max-width:150px;" placeholder="Sala (YK-...)">
-          <input id="ccJoinCode" class="cc-input" style="max-width:140px;" placeholder="Código">
-          <input id="ccJoinName" class="cc-input" style="max-width:160px;" placeholder="Tu nombre (opcional)">
-          <button type="button" class="cc-btn pink" id="ccBtnJoinRoom">Entrar como Yukiho</button>
+          <input id="ccJoinRoomId" class="cc-input" style="max-width:130px;" placeholder="Sala (YK-...)">
+          <input id="ccJoinCode" class="cc-input" style="max-width:110px;" placeholder="Código">
+          <input id="ccJoinName" class="cc-input" style="max-width:140px;" placeholder="Tu nombre (opcional)">
+          <select id="ccJoinGender" class="cc-input" style="max-width:135px;">
+            <option value="femenino">♀️ Femenino</option>
+            <option value="masculino">♂️ Masculino</option>
+          </select>
+          <button type="button" class="cc-btn pink" id="ccBtnJoinRoom">Entrar a la Sala</button>
         </div>
-        <small style="color:#64748b; font-size:10.5px;">Regla del Santuario: Jugador 1 es perfil masculino y Yukiho (Jugador 2 / Agente) es perfil femenino.</small>
+        <small style="color:#64748b; font-size:10.5px;">Libertad de personajes: cada jugador o agente IA elige libremente personaje femenino o masculino.</small>
       </div>
 
       <div class="cc-card" style="margin-top:10px;">
@@ -659,12 +682,15 @@
     `;
 
     body.querySelector('#ccBtnSolo').onclick = () => switchToSoloAi();
-    body.querySelector('#ccBtnCreateHuman').onclick = () => createCloudRoom('coop_human');
-    body.querySelector('#ccBtnCreateAgent').onclick = () => createCloudRoom('coop_agent');
+    const getP1Gender = () => (body.querySelector('#ccPlayerGender') || {}).value || 'masculino';
+    body.querySelector('#ccBtnCreateHuman').onclick = () => createCloudRoom('coop_human', getP1Gender());
+    body.querySelector('#ccBtnCreateAgent').onclick = () => createCloudRoom('coop_agent', getP1Gender());
+    body.querySelector('#ccBtnCreateAiVsAi').onclick = () => createCloudRoom('agent_vs_agent', getP1Gender());
     body.querySelector('#ccBtnJoinRoom').onclick = () => joinHumanRoom(
       body.querySelector('#ccJoinRoomId').value,
       body.querySelector('#ccJoinCode').value,
-      body.querySelector('#ccJoinName').value
+      body.querySelector('#ccJoinName').value,
+      body.querySelector('#ccJoinGender').value
     );
     body.querySelector('#ccBtnResumeRoom').onclick = () => resumeWithToken(
       body.querySelector('#ccResumeRoomId').value,

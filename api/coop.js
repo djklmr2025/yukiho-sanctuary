@@ -33,11 +33,13 @@ function extractToken(req, body = {}) {
   return '';
 }
 
-function isAuthorizedCaller(req, token) {
-  if (req.headers && req.headers['sec-fetch-site'] === 'cross-site' && !String(token || '').startsWith('agk_')) {
+function isAuthorizedCaller(req, token, op = '') {
+  const isRoomToken = /^(agk|plk|ptk)_/.test(String(token || ''));
+  if (req.headers && req.headers['sec-fetch-site'] === 'cross-site' && !isRoomToken) {
     return false;
   }
-  if (String(token || '').startsWith('agk_')) return true;
+  if (isRoomToken) return true;
+  if (op === 'create_room' && !(req.headers && req.headers['sec-fetch-site'])) return true;
   return allowedCaller(req);
 }
 
@@ -52,8 +54,9 @@ module.exports = async function handler(req, res) {
 
   const body = (req.body && typeof req.body === 'object') ? req.body : {};
   const token = extractToken(req, body);
+  const op = String(body.op || '').trim();
 
-  if (!isAuthorizedCaller(req, token)) {
+  if (!isAuthorizedCaller(req, token, op)) {
     return sendJson(res, 403, { ok: false, error: 'Origen no permitido.' });
   }
 
@@ -72,7 +75,6 @@ module.exports = async function handler(req, res) {
       return sendJson(res, 405, { ok: false, error: 'Método no permitido.' });
     }
 
-    const op = String(body.op || '').trim();
     if (op === 'create_room') {
       return sendJson(res, 200, await coop.createRoom(body));
     }

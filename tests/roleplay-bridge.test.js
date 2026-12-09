@@ -173,91 +173,111 @@ test('presence detector and co-op timer only tick while both player and Nina are
   assert.equal(back.presence.coplaySeconds, pausedSeconds);
 });
 
-test('enforces strict origin-gender role binding (Player One = masculino, Yukiho = femenino)', async () => {
+test('supports Agent-vs-Agent and free masculine/feminine character selection on both slots', async () => {
   const bridge = createRoleplayBridge();
 
-  // 1. Canonical feminine agent (ELEMIA) binds cleanly to Yukiho
-  const elemiaBind = bridge.bindRole({ slot: 'yukiho', profileId: 'elemia', displayName: 'ELEMIA' });
+  // 1. Both slots allow femenino or masculino freely and kind = agent
+  const elemiaBind = bridge.bindRole({
+    slot: 'player_one',
+    profileId: 'elemia',
+    displayName: 'ELEMIA',
+    characterGender: 'femenino',
+    kind: 'agent',
+  });
   assert.equal(elemiaBind.ok, true);
   assert.equal(elemiaBind.role.originGender, 'femenino');
-  assert.equal(elemiaBind.role.profileId, 'elemia');
+  assert.equal(elemiaBind.role.kind, 'agent');
 
-  // 2. Feminine profile cannot control Player One
+  const ninaBind = bridge.bindRole({
+    slot: 'yukiho',
+    profileId: 'nina',
+    displayName: 'Nina',
+    characterGender: 'femenino',
+    kind: 'agent',
+  });
+  assert.equal(ninaBind.ok, true);
+  assert.equal(ninaBind.sessionMode, 'agent_vs_agent');
+
+  // 2. Any agent can also switch to masculino character or vice-versa freely
+  const mascSwitch = bridge.bindRole({
+    slot: 'yukiho',
+    profileId: 'nina',
+    displayName: 'Nina (Kaito)',
+    characterGender: 'masculino',
+    kind: 'agent',
+  });
+  assert.equal(mascSwitch.ok, true);
+  assert.equal(mascSwitch.role.originGender, 'masculino');
+
+  // 3. Invalid non-empty gender string still returns 403 INVALID_ORIGIN_GENDER
   assert.throws(
-    () => bridge.bindRole({ slot: 'player_one', profileId: 'nina' }),
-    (err) => err instanceof RolePolicyError && err.code === 'ROLE_GENDER_MISMATCH' && err.statusCode === 403
+    () => bridge.bindRole({ slot: 'yukiho', profileId: 'sofia', originGender: 'alien' }),
+    (err) => err instanceof RolePolicyError && err.code === 'INVALID_ORIGIN_GENDER' && err.statusCode === 403
   );
 
-  // 3. Masculine agent cannot control Yukiho
+  // 4. Same profileId still cannot control both roles simultaneously
   assert.throws(
-    () => bridge.bindRole({ slot: 'yukiho', profileId: 'codex' }),
-    (err) => err instanceof RolePolicyError && err.code === 'ROLE_GENDER_MISMATCH' && err.statusCode === 403
+    () => bridge.bindRole({ slot: 'yukiho', profileId: 'elemia', originGender: 'femenino' }),
+    (err) => err instanceof RolePolicyError && err.code === 'DUAL_ROLE_FORBIDDEN' && err.statusCode === 403
   );
 
-  // 4. Spoofing canonical origin gender is blocked
-  assert.throws(
-    () => bridge.bindRole({ slot: 'yukiho', profileId: 'codex', originGender: 'femenino' }),
-    (err) => err instanceof RolePolicyError && err.code === 'ORIGIN_GENDER_IMMUTABLE' && err.statusCode === 403
-  );
-  assert.throws(
-    () => bridge.bindRole({ slot: 'player_one', profileId: 'nina', originGender: 'masculino' }),
-    (err) => err instanceof RolePolicyError && err.code === 'ORIGIN_GENDER_IMMUTABLE' && err.statusCode === 403
-  );
+  // 5. Browser spectator syncFromBrowser does NOT clobber an agent bound to player_one
+  const afterSync = bridge.syncFromBrowser({
+    active: true,
+    playerName: 'Visitante',
+    originGender: 'masculino',
+    kind: 'human',
+  });
+  assert.equal(afterSync.state.roles.player_one.profileId, 'elemia');
+  assert.equal(afterSync.state.roles.player_one.kind, 'agent');
 
-  // 5. Unknown profile must declare originGender
-  assert.throws(
-    () => bridge.bindRole({ slot: 'yukiho', profileId: 'sofia' }),
-    (err) => err instanceof RolePolicyError && err.code === 'ORIGIN_GENDER_REQUIRED' && err.statusCode === 403
-  );
-
-  // 6. Custom feminine profile binds to Yukiho and cannot switch gender to claim Player One
-  const sofiaBind = bridge.bindRole({ slot: 'yukiho', profileId: 'sofia', displayName: 'Sofía', originGender: 'femenino' });
-  assert.equal(sofiaBind.role.originGender, 'femenino');
-  assert.throws(
-    () => bridge.bindRole({ slot: 'player_one', profileId: 'sofia', originGender: 'masculino' }),
-    (err) => err instanceof RolePolicyError && err.code === 'ORIGIN_GENDER_IMMUTABLE' && err.statusCode === 403
-  );
-
-  // 7. HTTP endpoints enforce 403 and support /api/roleplay/bind-role
+  // 6. HTTP endpoints support AI-vs-AI with free characterGender
   const server = createDevServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    const badYukiho = await fetch(`${baseUrl}/api/roleplay/yukiho-say`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actor: 'Codex', dialogue: 'Hola' }),
-    });
-    const badYukihoData = await badYukiho.json();
-    assert.equal(badYukiho.status, 403);
-    assert.equal(badYukihoData.code, 'ROLE_GENDER_MISMATCH');
-
-    const badPlayer = await fetch(`${baseUrl}/api/roleplay/player-action`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ playerName: 'Nina', text: 'Hola' }),
-    });
-    const badPlayerData = await badPlayer.json();
-    assert.equal(badPlayer.status, 403);
-    assert.equal(badPlayerData.code, 'ROLE_GENDER_MISMATCH');
-
-    const okBind = await fetch(`${baseUrl}/api/roleplay/bind-role`, {
+    const bindP1 = await fetch(`${baseUrl}/api/roleplay/bind-role`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         slot: 'player_one',
-        profileId: 'arkaios_admin_2026',
-        displayName: 'arkaios2026',
-        originGender: 'masculino',
-        kind: 'human',
+        profileId: 'elemia',
+        displayName: 'ELEMIA',
+        characterGender: 'femenino',
+        kind: 'agent',
       }),
     });
-    const okBindData = await okBind.json();
-    assert.equal(okBind.status, 200);
-    assert.equal(okBindData.ok, true);
-    assert.equal(okBindData.role.originGender, 'masculino');
+    assert.equal(bindP1.status, 200);
+
+    const aiAction = await fetch(`${baseUrl}/api/roleplay/player-action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        profileId: 'elemia',
+        characterGender: 'femenino',
+        kind: 'agent',
+        text: 'Hola Nina, ¿probamos el modo AI vs AI?',
+      }),
+    });
+    assert.equal(aiAction.status, 200);
+
+    const aiReply = await fetch(`${baseUrl}/api/roleplay/yukiho-say`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        profileId: 'nina',
+        actor: 'Nina',
+        characterGender: 'masculino',
+        kind: 'agent',
+        dialogue: '¡Claro que sí! Hoy me toca personaje masculino para probar la libertad de roles.',
+      }),
+    });
+    const aiReplyData = await aiReply.json();
+    assert.equal(aiReply.status, 200);
+    assert.equal(aiReplyData.ok, true);
+    assert.equal(aiReplyData.event.originGender, 'masculino');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -504,17 +524,18 @@ test('supports character action emotes (abrazo, beso, etc.) via /api/roleplay/em
     assert.equal(pEmote.event.emote, 'abrazo');
     assert.equal(pEmote.event.originGender, 'masculino');
 
-    // Origin gender enforcement still blocks wrong actor gender on emotes
-    const badEmote = await fetch(`${baseUrl}/api/roleplay/emote`, {
+    // Masculine character gender is also allowed on yukiho slot emotes
+    const mascEmote = await fetch(`${baseUrl}/api/roleplay/emote`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         role: 'yukiho',
         actor: 'Codex',
+        characterGender: 'masculino',
         emote: 'beso',
       }),
     });
-    assert.equal(badEmote.status, 403);
+    assert.equal(mascEmote.status, 200);
 
     const sayWithEmote = await (await fetch(`${baseUrl}/api/roleplay/yukiho-say`, {
       method: 'POST',
