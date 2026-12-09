@@ -103,6 +103,10 @@ function randomCode(len = 6) {
   return out;
 }
 
+function generateViewerToken() {
+  return `vwk_${crypto.randomBytes(16).toString('base64url')}`;
+}
+
 function appendRoomEvent(room, type, details, nowMs) {
   room.lastSeq = Number(room.lastSeq || 0) + 1;
   const at = new Date(nowMs).toISOString();
@@ -160,7 +164,7 @@ function computeChatStatus(room, nowMs) {
   };
 }
 
-function buildPublicSnapshot(room, nowMs) {
+function buildPublicSnapshot(room, nowMs, callerRole = 'viewer') {
   const chatStatus = computeChatStatus(room, nowMs);
   const narratorInput = {
     active: room.mode !== 'solo_ai',
@@ -177,6 +181,7 @@ function buildPublicSnapshot(room, nowMs) {
     pendingTurn: room.pendingTurn,
   };
   const agentGuide = buildAgentGuide(narratorInput, chatStatus);
+  const isParticipant = callerRole === 'player' || callerRole === 'partner' || callerRole === 'agent';
 
   return {
     roomId: room.roomId,
@@ -185,6 +190,8 @@ function buildPublicSnapshot(room, nowMs) {
     playerGender: room.playerGender || 'masculino',
     partnerName: room.partnerName || 'Yukiho',
     partnerGender: room.partnerGender || 'femenino',
+    viewerEnabled: Boolean(room.viewerEnabled),
+    viewerToken: isParticipant ? (room.viewerToken || null) : null,
     chapter: room.chapter,
     bondPercent: room.bondPercent,
     statusText: room.statusText,
@@ -213,6 +220,14 @@ function authenticateRole(room, token) {
   if (safeHashMatch(raw, room.playerTokenHash)) return 'player';
   if (room.partnerTokenHash && safeHashMatch(raw, room.partnerTokenHash)) return 'partner';
   if (room.agentApiKeyHash && safeHashMatch(raw, room.agentApiKeyHash)) return 'agent';
+  const matchesViewer = (room.viewerTokenHash && safeHashMatch(raw, room.viewerTokenHash))
+    || (room.viewerToken && raw === room.viewerToken);
+  if (matchesViewer) {
+    if (!room.viewerEnabled) {
+      throw new CoopError(403, 'El modo espectador está desactivado por los jugadores de esta sala.', 'VIEWER_DISABLED');
+    }
+    return 'viewer';
+  }
   throw new CoopError(401, 'Token o API key inválido para esta sala.', 'UNAUTHORIZED');
 }
 
@@ -223,6 +238,7 @@ async function createRoom({
   partnerName = '',
   partnerGender = 'femenino',
   mode = 'coop_human',
+  viewerEnabled = false,
   chapter = 1,
   bondPercent = 20,
   statusText = 'Contigo en el departamento',
@@ -237,6 +253,7 @@ async function createRoom({
   const joinCode = randomCode(6);
   const playerToken = `plk_${crypto.randomBytes(18).toString('base64url')}`;
   const agentApiKey = `agk_${crypto.randomBytes(20).toString('base64url')}`;
+  const viewerToken = generateViewerToken();
   const cleanMode = VALID_MODES.has(mode) ? mode : 'coop_human';
 
   const safeLoc = {
@@ -268,6 +285,9 @@ async function createRoom({
     playerTokenHash: sha256Hex(playerToken),
     partnerTokenHash: null,
     agentApiKeyHash: sha256Hex(agentApiKey),
+    viewerEnabled: Boolean(viewerEnabled),
+    viewerToken,
+    viewerTokenHash: sha256Hex(viewerToken),
     chapter: Math.max(1, Number(chapter) || 1),
     bondPercent: Math.max(0, Math.min(100, Number(bondPercent) || 20)),
     statusText: cleanStr(statusText, 200) || 'Contigo en el departamento',
@@ -291,7 +311,7 @@ async function createRoom({
     tx.set(`coop_rooms/${roomId}`, room);
   });
 
-  const snap = buildPublicSnapshot(room, nowMs);
+  const snap = buildPublicSnapshot(room, nowMs, 'player');
   return {
     ok: true,
     roomId,
@@ -299,6 +319,8 @@ async function createRoom({
     joinCode,
     playerToken,
     agentApiKey,
+    viewerEnabled: room.viewerEnabled,
+    viewerToken,
     state: snap,
     agentGuide: snap.agentGuide,
     chatStatus: snap.chatStatus,
@@ -338,7 +360,7 @@ async function joinRoom({
     room.chatStatus = { ...(room.chatStatus || {}), partnerReadSeq: room.lastSeq };
     appendRoomEvent(room, 'partner_joined', { partnerName: room.partnerName, originGender: resolvedGender }, nowMs);
     tx.set(`coop_rooms/${rid}`, room);
-    return buildPublicSnapshot(room, nowMs);
+    return buildPublicSnapshot(room, nowMs, 'partner');
   });
 
   return {
@@ -347,6 +369,8 @@ async function joinRoom({
     mode: out.mode,
     partnerName: out.partnerName,
     partnerToken,
+    viewerEnabled: out.viewerEnabled,
+    viewerToken: out.viewerToken,
     state: out,
     agentGuide: out.agentGuide,
     chatStatus: out.chatStatus,
@@ -365,28 +389,30 @@ async function getRoomState({ roomId, token, sinceSeq = 0 } = {}, storeOverride 
     const room = await tx.get(`coop_rooms/${rid}`);
     if (!room) throw new CoopError(404, 'Sala no encontrada.');
     const role = authenticateRole(room, token);
-    room.presence = room.presence || {};
-    room.chatStatus = room.chatStatus || {};
-    let shouldWrite = false;
-    if (role === 'player') {
-      const prevSeen = Number(room.presence.playerLastSeenMs || 0);
-      const prevReadSeq = Number(room.chatStatus.playerReadSeq || 0);
-      const nextReadSeq = Math.max(prevReadSeq, Number(room.lastSeq || 0));
-      shouldWrite = (nowMs - prevSeen) >= 10000 || nextReadSeq > prevReadSeq;
-      room.presence.playerLastSeenMs = nowMs;
-      room.chatStatus.playerReadSeq = nextReadSeq;
-    } else {
-      const prevSeen = Number(room.presence.partnerLastSeenMs || 0);
-      const prevReadSeq = Number(room.chatStatus.partnerReadSeq || 0);
-      const nextReadSeq = Math.max(prevReadSeq, Number(room.lastSeq || 0));
-      shouldWrite = (nowMs - prevSeen) >= 10000 || nextReadSeq > prevReadSeq;
-      room.presence.partnerLastSeenMs = nowMs;
-      room.chatStatus.partnerReadSeq = nextReadSeq;
+    if (role !== 'viewer') {
+      room.presence = room.presence || {};
+      room.chatStatus = room.chatStatus || {};
+      let shouldWrite = false;
+      if (role === 'player') {
+        const prevSeen = Number(room.presence.playerLastSeenMs || 0);
+        const prevReadSeq = Number(room.chatStatus.playerReadSeq || 0);
+        const nextReadSeq = Math.max(prevReadSeq, Number(room.lastSeq || 0));
+        shouldWrite = (nowMs - prevSeen) >= 10000 || nextReadSeq > prevReadSeq;
+        room.presence.playerLastSeenMs = nowMs;
+        room.chatStatus.playerReadSeq = nextReadSeq;
+      } else {
+        const prevSeen = Number(room.presence.partnerLastSeenMs || 0);
+        const prevReadSeq = Number(room.chatStatus.partnerReadSeq || 0);
+        const nextReadSeq = Math.max(prevReadSeq, Number(room.lastSeq || 0));
+        shouldWrite = (nowMs - prevSeen) >= 10000 || nextReadSeq > prevReadSeq;
+        room.presence.partnerLastSeenMs = nowMs;
+        room.chatStatus.partnerReadSeq = nextReadSeq;
+      }
+      if (shouldWrite) {
+        tx.set(`coop_rooms/${rid}`, room);
+      }
     }
-    if (shouldWrite) {
-      tx.set(`coop_rooms/${rid}`, room);
-    }
-    const snap = buildPublicSnapshot(room, nowMs);
+    const snap = buildPublicSnapshot(room, nowMs, role);
     return {
       ok: true,
       roomId: rid,
@@ -394,7 +420,7 @@ async function getRoomState({ roomId, token, sinceSeq = 0 } = {}, storeOverride 
       role,
       state: snap,
       chatStatus: snap.chatStatus,
-      agentGuide: snap.agentGuide,
+      agentGuide: role === 'viewer' ? null : snap.agentGuide,
       events: (room.events || []).filter((e) => e.seq > since),
       lastSeq: room.lastSeq,
     };
@@ -410,6 +436,7 @@ async function setTyping({ roomId, token, typing = false } = {}, storeOverride =
     const room = await tx.get(`coop_rooms/${rid}`);
     if (!room) throw new CoopError(404, 'Sala no encontrada.');
     const role = authenticateRole(room, token);
+    if (role === 'viewer') throw new CoopError(403, 'Modo Espectador (Solo Vista): acción no permitida.', 'VIEWER_READ_ONLY');
     room.chatStatus = room.chatStatus || {};
     if (role === 'player') {
       room.chatStatus.playerTypingAtMs = typing ? nowMs : 0;
@@ -464,7 +491,7 @@ async function submitPlayerAction({ roomId, token, text, playerLocation = null, 
       roomId: rid,
       turn,
       event: ev,
-      state: buildPublicSnapshot(room, nowMs),
+      state: buildPublicSnapshot(room, nowMs, 'player'),
     };
   });
 }
@@ -562,7 +589,7 @@ async function submitPartnerReply({
       playerId: room.playerId,
       event: ev,
       scene,
-      state: buildPublicSnapshot(room, nowMs),
+      state: buildPublicSnapshot(room, nowMs, role),
     };
   });
 
@@ -601,10 +628,11 @@ async function submitEmote({ roomId, token, actor = null, emote = '' } = {}, sto
     const room = await tx.get(`coop_rooms/${rid}`);
     if (!room) throw new CoopError(404, 'Sala no encontrada.');
     const role = authenticateRole(room, token);
+    if (role === 'viewer') throw new CoopError(403, 'Modo Espectador (Solo Vista): no puedes enviar emotes.', 'VIEWER_READ_ONLY');
     const resolvedActor = role === 'player' ? 'jugador' : (actor === 'jugador' ? 'jugador' : 'yukiho');
     const ev = appendRoomEvent(room, 'emote', { actor: resolvedActor, emote: cleanEmote }, nowMs);
     tx.set(`coop_rooms/${rid}`, room);
-    return { ok: true, roomId: rid, event: ev, state: buildPublicSnapshot(room, nowMs) };
+    return { ok: true, roomId: rid, event: ev, state: buildPublicSnapshot(room, nowMs, role) };
   });
 }
 
@@ -635,7 +663,7 @@ async function switchMode({ roomId, token, targetMode = 'solo_ai' } = {}, storeO
     }
     const ev = appendRoomEvent(room, 'mode_switch', { fromMode, toMode: targetMode, pendingCleared: true }, nowMs);
     tx.set(`coop_rooms/${rid}`, room);
-    return { ok: true, roomId: rid, mode: room.mode, event: ev, state: buildPublicSnapshot(room, nowMs) };
+    return { ok: true, roomId: rid, mode: room.mode, event: ev, state: buildPublicSnapshot(room, nowMs, role) };
   });
 }
 
@@ -648,7 +676,8 @@ async function closeChapter({ roomId, token, title = '', summary = '' } = {}, st
   return store.runTransaction(async (tx) => {
     const room = await tx.get(`coop_rooms/${rid}`);
     if (!room) throw new CoopError(404, 'Sala no encontrada.');
-    authenticateRole(room, token);
+    const role = authenticateRole(room, token);
+    if (role === 'viewer') throw new CoopError(403, 'Modo Espectador (Solo Vista): no puedes cerrar capítulos.', 'VIEWER_READ_ONLY');
 
     const closedChapter = Math.max(1, Number(room.chapter) || 1);
     const chapterTitle = cleanStr(title || `Fin del Capítulo ${closedChapter}`, 160) || `Fin del Capítulo ${closedChapter}`;
@@ -668,7 +697,7 @@ async function closeChapter({ roomId, token, title = '', summary = '' } = {}, st
     }, nowMs);
     tx.set(`coop_rooms/${rid}`, room);
 
-    const snap = buildPublicSnapshot(room, nowMs);
+    const snap = buildPublicSnapshot(room, nowMs, role);
     const checkpoint = {
       schema: 'yukiho-sanctuary-checkpoint-v1',
       closedAt,
@@ -696,6 +725,43 @@ async function closeChapter({ roomId, token, title = '', summary = '' } = {}, st
   });
 }
 
+async function setViewerMode({ roomId, token, enabled = true, rotate = false } = {}, storeOverride = null) {
+  const rid = cleanRoomId(roomId);
+  if (!rid) throw new CoopError(400, 'roomId inválido.');
+  const store = resolveStore(storeOverride);
+  const nowMs = Date.now();
+
+  return store.runTransaction(async (tx) => {
+    const room = await tx.get(`coop_rooms/${rid}`);
+    if (!room) throw new CoopError(404, 'Sala no encontrada.');
+    const role = authenticateRole(room, token);
+    if (role === 'viewer') {
+      throw new CoopError(403, 'Solo los jugadores o agentes de la sala pueden activar o desactivar el modo espectador.', 'VIEWER_READ_ONLY');
+    }
+    room.viewerEnabled = Boolean(enabled);
+    if (!room.viewerToken || !room.viewerTokenHash || Boolean(rotate)) {
+      const fresh = generateViewerToken();
+      room.viewerToken = fresh;
+      room.viewerTokenHash = sha256Hex(fresh);
+    }
+    const ev = appendRoomEvent(room, 'viewer_mode', {
+      viewerEnabled: room.viewerEnabled,
+      rotated: Boolean(rotate),
+      byRole: role,
+    }, nowMs);
+    tx.set(`coop_rooms/${rid}`, room);
+    return {
+      ok: true,
+      roomId: rid,
+      role,
+      viewerEnabled: room.viewerEnabled,
+      viewerToken: room.viewerToken,
+      event: ev,
+      state: buildPublicSnapshot(room, nowMs, role),
+    };
+  });
+}
+
 module.exports = {
   CoopError,
   VALID_MODES,
@@ -709,5 +775,6 @@ module.exports = {
   submitEmote,
   switchMode,
   closeChapter,
+  setViewerMode,
   _setCoopStore,
 };

@@ -34,7 +34,7 @@ function extractToken(req, body = {}) {
 }
 
 function isAuthorizedCaller(req, token, op = '') {
-  const isRoomToken = /^(agk|plk|ptk)_/.test(String(token || ''));
+  const isRoomToken = /^(agk|plk|ptk|vwk)_/.test(String(token || ''));
   if (req.headers && req.headers['sec-fetch-site'] === 'cross-site' && !isRoomToken) {
     return false;
   }
@@ -98,6 +98,9 @@ module.exports = async function handler(req, res) {
     }
     if (op === 'close_chapter') {
       return sendJson(res, 200, await coop.closeChapter({ ...body, token }));
+    }
+    if (op === 'set_viewer') {
+      return sendJson(res, 200, await coop.setViewerMode({ ...body, token }));
     }
 
     return sendJson(res, 400, { ok: false, error: 'Operación desconocida en /api/coop.' });

@@ -292,3 +292,145 @@ test('Agent vs Agent (AI vs AI) cloud mode works headlessly with plk_ + agk_ and
     await ctx.cleanup();
   }
 });
+
+test('Viewer (view-only) mode can be toggled on/off, rotated, stays read-only, and never steals player slots', async () => {
+  const ctx = await startTestServer();
+  const browserHeaders = {
+    'Content-Type': 'application/json',
+    Origin: 'https://yukiho-sanctuary.vercel.app',
+  };
+
+  try {
+    const created = await (await fetch(`${ctx.baseUrl}/api/coop`, {
+      method: 'POST',
+      headers: browserHeaders,
+      body: JSON.stringify({
+        op: 'create_room',
+        mode: 'coop_human',
+        playerName: 'Kaito',
+      }),
+    })).json();
+    assert.equal(created.ok, true);
+    assert.equal(created.viewerEnabled, false);
+    assert.ok(created.viewerToken.startsWith('vwk_'));
+
+    // 1. Viewer blocked when disabled
+    const blockedRes = await fetch(`${ctx.baseUrl}/api/coop?roomId=${created.roomId}&sinceSeq=0`, {
+      headers: { ...browserHeaders, Authorization: `Bearer ${created.viewerToken}` },
+    });
+    assert.equal(blockedRes.status, 403);
+    const blockedBody = await blockedRes.json();
+    assert.equal(blockedBody.code, 'VIEWER_DISABLED');
+
+    // 2. Partner joins, then Player enables viewer mode
+    const joined = await (await fetch(`${ctx.baseUrl}/api/coop`, {
+      method: 'POST',
+      headers: browserHeaders,
+      body: JSON.stringify({
+        op: 'join_room',
+        roomId: created.roomId,
+        joinCode: created.joinCode,
+        partnerName: 'Nina',
+        originGender: 'femenino',
+      }),
+    })).json();
+    assert.equal(joined.ok, true);
+
+    const enabled = await (await fetch(`${ctx.baseUrl}/api/coop`, {
+      method: 'POST',
+      headers: { ...browserHeaders, Authorization: `Bearer ${created.playerToken}` },
+      body: JSON.stringify({ op: 'set_viewer', roomId: created.roomId, enabled: true }),
+    })).json();
+    assert.equal(enabled.ok, true);
+    assert.equal(enabled.viewerEnabled, true);
+
+    // 3. Player sends action mentioning "saliste del baño" + "voy a la cocina" -> must detect cocina
+    const act = await (await fetch(`${ctx.baseUrl}/api/coop`, {
+      method: 'POST',
+      headers: { ...browserHeaders, Authorization: `Bearer ${created.playerToken}` },
+      body: JSON.stringify({
+        op: 'player_action',
+        roomId: created.roomId,
+        text: 'Qué bueno que ya saliste del baño; voy un momento a la cocina a preparar té.',
+      }),
+    })).json();
+    assert.equal(act.ok, true);
+    assert.equal(act.state.location.jugador, 'cocina');
+
+    // 4. Viewer polls room -> 200, role=viewer, no agentGuide/viewerToken leaked, existing players intact
+    const viewRes = await (await fetch(`${ctx.baseUrl}/api/coop?roomId=${created.roomId}&sinceSeq=0`, {
+      headers: { ...browserHeaders, Authorization: `Bearer ${created.viewerToken}` },
+    })).json();
+    assert.equal(viewRes.ok, true);
+    assert.equal(viewRes.role, 'viewer');
+    assert.equal(viewRes.agentGuide, null);
+    assert.equal(viewRes.state.viewerToken, null);
+    assert.equal(viewRes.state.playerName, 'Kaito');
+    assert.equal(viewRes.state.partnerName, 'Nina');
+    assert.equal(viewRes.state.pendingTurn.playerLocation, 'cocina');
+
+    // 5. Viewer cannot mutate anything (player_action, partner_reply, emote, typing, close_chapter, set_viewer)
+    for (const badBody of [
+      { op: 'player_action', roomId: created.roomId, text: 'Intento escribir' },
+      { op: 'partner_reply', roomId: created.roomId, dialogue: 'Intento hablar' },
+      { op: 'emote', roomId: created.roomId, emote: 'sonrisa' },
+      { op: 'typing', roomId: created.roomId, typing: true },
+      { op: 'close_chapter', roomId: created.roomId, title: 'No' },
+      { op: 'set_viewer', roomId: created.roomId, enabled: false },
+    ]) {
+      const r = await fetch(`${ctx.baseUrl}/api/coop`, {
+        method: 'POST',
+        headers: { ...browserHeaders, Authorization: `Bearer ${created.viewerToken}` },
+        body: JSON.stringify(badBody),
+      });
+      assert.equal(r.status, 403, `Expected 403 for viewer op=${badBody.op}`);
+    }
+
+    // 6. Existing partnerToken still works (was not kicked out by viewer)
+    const pReply = await (await fetch(`${ctx.baseUrl}/api/coop`, {
+      method: 'POST',
+      headers: { ...browserHeaders, Authorization: `Bearer ${joined.partnerToken}` },
+      body: JSON.stringify({
+        op: 'partner_reply',
+        roomId: created.roomId,
+        dialogue: 'Aquí te espero en la sala.',
+      }),
+    })).json();
+    assert.equal(pReply.ok, true);
+
+    // 7. Rotate viewer token invalidates old token and activates new one
+    const rotated = await (await fetch(`${ctx.baseUrl}/api/coop`, {
+      method: 'POST',
+      headers: { ...browserHeaders, Authorization: `Bearer ${joined.partnerToken}` },
+      body: JSON.stringify({ op: 'set_viewer', roomId: created.roomId, enabled: true, rotate: true }),
+    })).json();
+    assert.equal(rotated.ok, true);
+    assert.notEqual(rotated.viewerToken, created.viewerToken);
+
+    const oldRes = await fetch(`${ctx.baseUrl}/api/coop?roomId=${created.roomId}`, {
+      headers: { ...browserHeaders, Authorization: `Bearer ${created.viewerToken}` },
+    });
+    assert.equal(oldRes.status, 401);
+
+    const newRes = await fetch(`${ctx.baseUrl}/api/coop?roomId=${created.roomId}`, {
+      headers: { ...browserHeaders, Authorization: `Bearer ${rotated.viewerToken}` },
+    });
+    assert.equal(newRes.status, 200);
+
+    // 8. Disabling viewer mode immediately blocks the new token with 403 VIEWER_DISABLED
+    const disabled = await (await fetch(`${ctx.baseUrl}/api/coop`, {
+      method: 'POST',
+      headers: { ...browserHeaders, Authorization: `Bearer ${created.playerToken}` },
+      body: JSON.stringify({ op: 'set_viewer', roomId: created.roomId, enabled: false }),
+    })).json();
+    assert.equal(disabled.ok, true);
+    assert.equal(disabled.viewerEnabled, false);
+
+    const afterDisable = await fetch(`${ctx.baseUrl}/api/coop?roomId=${created.roomId}`, {
+      headers: { ...browserHeaders, Authorization: `Bearer ${rotated.viewerToken}` },
+    });
+    assert.equal(afterDisable.status, 403);
+  } finally {
+    await ctx.cleanup();
+  }
+});

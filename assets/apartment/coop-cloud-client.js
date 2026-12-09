@@ -5,6 +5,7 @@
  */
 (function () {
   const STORAGE_KEY = 'yukiho_cloud_coop_v1';
+  const VIEWER_STORAGE_KEY = 'yukiho_cloud_viewer_v1';
   const ROOM_LABELS = {
     sala: '🛋️ Sala',
     comedor: '🍽️ Comedor',
@@ -31,15 +32,30 @@
     token: '',
     joinCode: '',
     agentApiKey: '',
+    viewerEnabled: false,
+    viewerToken: '',
+    playerName: '',
+    partnerName: '',
     lastSeq: 0,
   };
   let pollTimer = null;
   let polling = false;
+  let viewerRevoked = false;
   let lastNoticeId = '';
   let cachedNotices = [];
   let cachedPrefs = { browserPush: false, emailOptIn: false, email: '', frequency: 'turn' };
 
   function loadSession() {
+    try {
+      const vRaw = sessionStorage.getItem(VIEWER_STORAGE_KEY);
+      if (vRaw) {
+        const vParsed = JSON.parse(vRaw);
+        if (vParsed && typeof vParsed === 'object' && vParsed.roomId && vParsed.token) {
+          session = { ...session, ...vParsed, role: 'viewer' };
+          return;
+        }
+      }
+    } catch (_) {}
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
@@ -53,8 +69,33 @@
 
   function saveSession() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+      if (session.role === 'viewer') {
+        sessionStorage.setItem(VIEWER_STORAGE_KEY, JSON.stringify(session));
+      } else {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+      }
     } catch (_) {}
+  }
+
+  function getWatchUrl() {
+    if (!session.roomId || !session.viewerToken) return '';
+    return `${window.location.origin}/?room=${encodeURIComponent(session.roomId)}&watch=${encodeURIComponent(session.viewerToken)}`;
+  }
+
+  function syncViewerControlsLock() {
+    const isViewer = isActive() && session.role === 'viewer';
+    const opts = document.getElementById('optionsContainer');
+    const bar = document.querySelector('.custom-action-bar');
+    const prompt = document.getElementById('answerPrompt');
+    if (opts) opts.style.display = isViewer ? 'none' : '';
+    if (bar) bar.style.display = isViewer ? 'none' : '';
+    if (prompt) {
+      if (isViewer) {
+        prompt.textContent = '👁️ Modo Espectador (Solo Vista) · Viendo partida en vivo sin ocupar slot de jugador';
+      } else if (typeof getProtagonistName === 'function') {
+        prompt.textContent = `¿Qué le respondes a Yukiho, ${getProtagonistName()}?`;
+      }
+    }
   }
 
   function isLoopbackHost() {
@@ -150,6 +191,13 @@
     if (!btn) return;
     if (isLoopbackHost() && window.RoleplayBridge && window.RoleplayBridge.isActive()) return;
     if (isActive()) {
+      if (session.role === 'viewer') {
+        btn.textContent = `👁️ Solo Vista · ${session.roomId}`;
+        btn.style.borderColor = '#2dd4bf';
+        btn.style.color = '#ccfbf1';
+        btn.style.background = 'rgba(45,212,191,.18)';
+        return;
+      }
       const tag = session.mode === 'agent_vs_agent'
         ? 'AI vs AI'
         : (session.mode === 'coop_agent' ? 'Agente' : '2P');
@@ -222,6 +270,7 @@
 
   function renderDock(chatStatus = null) {
     let dock = document.getElementById('coopCloudDock');
+    syncViewerControlsLock();
     if (!isActive()) {
       if (dock) dock.hidden = true;
       return;
@@ -236,20 +285,63 @@
     }
     dock.hidden = false;
 
-    const statusLine = chatStatus && chatStatus.agentStatusForPlayer
-      ? chatStatus.agentStatusForPlayer
-      : (session.mode === 'coop_agent' ? 'Agente externo conectado por API Key' : 'Sala 2-Jugadores activa');
+    const statusLine = viewerRevoked
+      ? '🔒 Vista desactivada por los jugadores de la sala'
+      : (chatStatus && chatStatus.agentStatusForPlayer
+        ? chatStatus.agentStatusForPlayer
+        : (session.mode === 'coop_agent' ? 'Agente externo conectado por API Key' : 'Sala 2-Jugadores activa'));
 
     dock.innerHTML = '';
     const head = document.createElement('div');
     head.className = 'cc-dock-row';
     head.style.justifyContent = 'space-between';
+
+    if (session.role === 'viewer') {
+      const p1 = session.playerName || 'Jugador 1';
+      const p2 = session.partnerName || 'Yukiho';
+      head.innerHTML = `
+        <span style="font-weight:700; color:#5eead4;">👁️ Solo Vista · Sala ${escapeHtmlLocal(session.roomId)} (${escapeHtmlLocal(p1)} ↔ ${escapeHtmlLocal(p2)})</span>
+        <span style="font-size:11px; color:#cbd5e1;">${escapeHtmlLocal(statusLine)}</span>
+      `;
+      const headBtns = document.createElement('div');
+      headBtns.className = 'cc-dock-row';
+      const exitBtn = document.createElement('button');
+      exitBtn.type = 'button';
+      exitBtn.className = 'cc-btn pink';
+      exitBtn.textContent = '🚪 Salir de Solo Vista';
+      exitBtn.onclick = () => exitViewerMode();
+      headBtns.append(exitBtn);
+      head.appendChild(headBtns);
+      dock.appendChild(head);
+      return;
+    }
+
     head.innerHTML = `
       <span style="font-weight:700; color:#7dd3fc;">👥 Sala ${escapeHtmlLocal(session.roomId)} (${session.role === 'partner' ? 'Jugador 2 · Yukiho' : 'Jugador 1'})</span>
       <span style="font-size:11px; color:#cbd5e1;">${escapeHtmlLocal(statusLine)}</span>
     `;
     const headBtns = document.createElement('div');
     headBtns.className = 'cc-dock-row';
+    const viewerToggleBtn = document.createElement('button');
+    viewerToggleBtn.type = 'button';
+    viewerToggleBtn.className = 'cc-btn';
+    viewerToggleBtn.style.cssText = session.viewerEnabled
+      ? 'border-color:#2dd4bf; color:#ccfbf1; background:rgba(45,212,191,.2);'
+      : 'border-color:rgba(148,163,184,.35); color:#cbd5e1; background:rgba(15,23,42,.4);';
+    viewerToggleBtn.textContent = session.viewerEnabled ? '👁️ Viewer: ON' : '👁️ Viewer: OFF';
+    viewerToggleBtn.onclick = () => setCloudViewerMode(!session.viewerEnabled);
+    headBtns.append(viewerToggleBtn);
+
+    if (session.viewerEnabled && session.viewerToken) {
+      const copyWatchBtn = document.createElement('button');
+      copyWatchBtn.type = 'button';
+      copyWatchBtn.className = 'cc-btn';
+      copyWatchBtn.style.cssText = 'border-color:#2dd4bf; color:#99f6e4;';
+      copyWatchBtn.textContent = '🔗 Link Vista';
+      copyWatchBtn.onclick = () => copyWatchUrlToClipboard();
+      headBtns.append(copyWatchBtn);
+    }
+
     const modeBtn = document.createElement('button');
     modeBtn.type = 'button';
     modeBtn.className = 'cc-btn';
@@ -310,6 +402,10 @@
 
   async function sendTurn(text) {
     if (!isActive()) return;
+    if (session.role === 'viewer') {
+      alert('Estás en Modo Espectador (Solo Vista). No ocupas slot ni puedes enviar turnos.');
+      return;
+    }
     if (session.role !== 'player') {
       alert('En esta sala estás conectado como Jugador 2 (Yukiho). Usa el panel "Responder como Yukiho" debajo.');
       return;
@@ -363,7 +459,7 @@
   }
 
   async function sendEmote(emoteId) {
-    if (!isActive()) return;
+    if (!isActive() || session.role === 'viewer') return;
     try {
       await apiCoop('POST', '/api/coop', {
         op: 'emote',
@@ -377,7 +473,7 @@
   }
 
   async function closeCloudChapter() {
-    if (!isActive()) return;
+    if (!isActive() || session.role === 'viewer') return;
     const curChap = (typeof userState !== 'undefined' && userState && Number(userState.chapter)) || 1;
     const title = window.prompt(`Título para cerrar el Capítulo ${curChap}:`, `Fin del Capítulo ${curChap}`);
     if (title === null) return;
@@ -403,11 +499,64 @@
     }
   }
 
-  function adoptRoomStateIntoStory(roomState) {
+  function clearPendingTurnInLog() {
+    const old = document.getElementById('ccPendingTurnBlock');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+  }
+
+  function renderPendingTurnInLog(turn) {
+    if (!turn || !turn.playerText) return;
+    const box = document.getElementById('dialogLog');
+    if (!box) return;
+    clearPendingTurnInLog();
+    const msg = document.createElement('div');
+    msg.id = 'ccPendingTurnBlock';
+    msg.className = 'msg-block';
+    msg.style.borderLeft = '3px solid #38bdf8';
+    msg.innerHTML = `
+      <div class="msg-header"><span>TURNO EN CURSO · ${escapeHtmlLocal(ROOM_LABELS[turn.playerLocation] || turn.playerLocation || 'sala')}</span></div>
+      <div class="player-quote">▶ <strong>${escapeHtmlLocal(turn.playerName || 'Jugador 1')}:</strong> ${escapeHtmlLocal(turn.playerText)}</div>
+      <div class="narration" style="opacity:.75; font-style:italic;">⏳ Esperando respuesta de Yukiho...</div>
+    `;
+    box.appendChild(msg);
+    box.scrollTop = box.scrollHeight;
+    if (turn.playerLocation && typeof userState !== 'undefined' && userState && window.ApartmentMap && typeof window.ApartmentMap.track === 'function') {
+      const yLoc = (userState.location && userState.location.yukiho) || 'sala';
+      userState.location = window.ApartmentMap.track(userState, { ubicacion: { yukiho: yLoc, jugador: turn.playerLocation } }, '');
+    }
+  }
+
+  function applySceneReadOnly(data, playerChoice) {
+    if (typeof userState === 'undefined' || !userState) return;
+    userState.history.push({
+      chapter: userState.chapter,
+      timestamp: new Date().toISOString(),
+      playtimeOffset: userState.playtimeSeconds,
+      milestone: userState.milestone,
+      playerChoice: playerChoice,
+      narration: data.narration,
+      dialogue: data.dialogue,
+      bondAfter: Math.min((userState.bondPercent || 20) + (data.bond_change || 0), 100),
+      options: [],
+    });
+    if (data.bond_change) {
+      userState.bondPercent = Math.min((userState.bondPercent || 20) + data.bond_change, 100);
+    }
+    if (typeof updateStatus === 'function') updateStatus(data.status_text);
+    if (typeof appendDialog === 'function') appendDialog(data, playerChoice);
+    if (window.ApartmentMap && typeof window.ApartmentMap.track === 'function') {
+      userState.location = window.ApartmentMap.track(userState, data, playerChoice);
+    }
+    userState.chapter = (Number(userState.chapter) || 1) + 1;
+    syncViewerControlsLock();
+  }
+
+  function adoptRoomStateIntoStory(roomState, persistSave = true) {
     if (typeof userState === 'undefined' || !userState || !roomState) return false;
+    const isViewer = session.role === 'viewer' || !persistSave;
     const srvChap = Number(roomState.chapter) || 1;
     const curChap = Number(userState.chapter) || 1;
-    if (srvChap <= curChap) return false;
+    if (!isViewer && srvChap <= curChap) return false;
 
     userState.chapter = srvChap;
     if (Number.isFinite(Number(roomState.bondPercent))) userState.bondPercent = Number(roomState.bondPercent);
@@ -441,9 +590,12 @@
     }
     userState.busy = false;
     if (typeof renderAllHistory === 'function') renderAllHistory();
-    if (typeof checkUnlocks === 'function') checkUnlocks();
+    if (!isViewer && typeof checkUnlocks === 'function') checkUnlocks();
     if (typeof updateStatus === 'function') updateStatus(userState.statusText);
-    if (typeof saveUserStory === 'function') saveUserStory(true);
+    if (roomState.pendingTurn) renderPendingTurnInLog(roomState.pendingTurn);
+    else clearPendingTurnInLog();
+    if (isViewer) syncViewerControlsLock();
+    if (!isViewer && persistSave && typeof saveUserStory === 'function') saveUserStory(true);
     return true;
   }
 
@@ -452,12 +604,24 @@
     polling = true;
     try {
       const data = await apiCoop('GET', `/api/coop?roomId=${encodeURIComponent(session.roomId)}&sinceSeq=${session.lastSeq || 0}`);
+      viewerRevoked = false;
+      if (data && data.state) {
+        session.viewerEnabled = Boolean(data.state.viewerEnabled);
+        if (data.state.viewerToken) session.viewerToken = data.state.viewerToken;
+        if (data.state.playerName) session.playerName = data.state.playerName;
+        if (data.state.partnerName) session.partnerName = data.state.partnerName;
+      }
       if (Array.isArray(data.events)) {
         for (const ev of data.events) {
           if (ev.seq > session.lastSeq) session.lastSeq = ev.seq;
-          if (ev.type === 'yukiho_scene' && ev.scene) {
-            if (typeof applyScene === 'function') {
-              const pChoice = ev.scene.pendingPlayerText || null;
+          if (ev.type === 'player_turn' && ev.turn) {
+            renderPendingTurnInLog(ev.turn);
+          } else if (ev.type === 'yukiho_scene' && ev.scene) {
+            clearPendingTurnInLog();
+            const pChoice = ev.scene.pendingPlayerText || null;
+            if (session.role === 'viewer') {
+              applySceneReadOnly(ev.scene, pChoice);
+            } else if (typeof applyScene === 'function') {
               applyScene(ev.scene, pChoice);
             }
             if (ev.scene.emote && window.ApartmentMap && typeof window.ApartmentMap.showEmote === 'function') {
@@ -465,7 +629,7 @@
             }
             if (ev.scene.dialogue) {
               showInGameToast({
-                badge: 'NOTIFICACIÓN DEL JUEGO',
+                badge: session.role === 'viewer' ? 'SOLO VISTA EN VIVO' : 'NOTIFICACIÓN DEL JUEGO',
                 title: `Yukiho en ${ROOM_LABELS[ev.scene.ubicacion && ev.scene.ubicacion.yukiho] || 'el departamento'}`,
                 body: ev.scene.dialogue.slice(0, 220),
                 sender: 'Yukiho (Personaje del Juego)',
@@ -473,12 +637,25 @@
             }
           } else if (ev.type === 'emote' && window.ApartmentMap && typeof window.ApartmentMap.showEmote === 'function') {
             window.ApartmentMap.showEmote(ev.actor || 'yukiho', ev.emote);
+          } else if (ev.type === 'viewer_mode') {
+            session.viewerEnabled = Boolean(ev.viewerEnabled);
           }
         }
         saveSession();
       }
       renderDock(data.chatStatus);
-    } catch (_) {
+    } catch (err) {
+      if (session.role === 'viewer' && err && /desactivado|VIEWER_DISABLED|403/i.test(String(err.message || ''))) {
+        viewerRevoked = true;
+        stopPolling();
+        renderDock();
+        showInGameToast({
+          badge: 'SOLO VISTA CERRADA',
+          title: 'Modo Espectador desactivado',
+          body: 'Los jugadores de la sala desactivaron la vista pública.',
+          sender: 'Sistema de La Bóveda de los Frágiles',
+        });
+      }
     } finally {
       polling = false;
     }
@@ -537,8 +714,13 @@
         token: out.playerToken,
         joinCode: out.joinCode,
         agentApiKey: out.agentApiKey,
+        viewerEnabled: Boolean(out.viewerEnabled),
+        viewerToken: out.viewerToken || '',
+        playerName: out.state && out.state.playerName || '',
+        partnerName: out.state && out.state.partnerName || '',
         lastSeq: out.lastSeq || 1,
       };
+      try { sessionStorage.removeItem(VIEWER_STORAGE_KEY); } catch (_) {}
       saveSession();
       updateModeButton();
       renderDock(out.chatStatus);
@@ -547,6 +729,125 @@
     } catch (err) {
       alert('No se pudo crear la sala: ' + err.message);
     }
+  }
+
+  function copyWatchUrlToClipboard() {
+    const url = getWatchUrl();
+    if (!url) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    showInGameToast({
+      badge: 'LINK SOLO VISTA',
+      title: 'Enlace de Espectador copiado',
+      body: 'Quien abra este link podrá ver la partida en vivo sin ocupar slot ni expulsar a nadie.',
+      sender: 'Sistema de La Bóveda de los Frágiles',
+    });
+  }
+
+  async function setCloudViewerMode(enabled, rotate = false) {
+    if (!isActive() || session.role === 'viewer') return;
+    try {
+      const out = await apiCoop('POST', '/api/coop', {
+        op: 'set_viewer',
+        roomId: session.roomId,
+        enabled: Boolean(enabled),
+        rotate: Boolean(rotate),
+      });
+      session.viewerEnabled = Boolean(out.viewerEnabled);
+      if (out.viewerToken) session.viewerToken = out.viewerToken;
+      saveSession();
+      renderDock(out.state && out.state.chatStatus);
+      renderModeModalBody();
+      showInGameToast({
+        badge: session.viewerEnabled ? 'MODO VIEWER ON' : 'MODO VIEWER OFF',
+        title: session.viewerEnabled ? 'Vista pública habilitada' : 'Vista pública deshabilitada',
+        body: session.viewerEnabled
+          ? 'Ya puedes compartir el Link de Solo Vista sin afectar los slots de juego.'
+          : 'Los enlaces de Solo Vista han quedado bloqueados para esta sala.',
+        sender: 'Sistema de La Bóveda de los Frágiles',
+      });
+    } catch (err) {
+      alert('No se pudo cambiar el Modo Viewer: ' + err.message);
+    }
+  }
+
+  async function watchCloudRoom(roomId, watchToken) {
+    const rid = String(roomId || '').trim().toUpperCase();
+    const tok = String(watchToken || '').trim();
+    if (!rid || !tok) {
+      alert('Ingresa el código de sala (YK-...) y el token de vista (vwk_...).');
+      return;
+    }
+    const prev = { ...session };
+    try {
+      viewerRevoked = false;
+      session = {
+        mode: 'viewer',
+        roomId: rid,
+        role: 'viewer',
+        token: tok,
+        joinCode: '',
+        agentApiKey: '',
+        viewerEnabled: true,
+        viewerToken: tok,
+        playerName: '',
+        partnerName: '',
+        lastSeq: 0,
+      };
+      const data = await apiCoop('GET', `/api/coop?roomId=${encodeURIComponent(rid)}&sinceSeq=0`);
+      session.mode = data.mode || 'coop_human';
+      session.role = 'viewer';
+      session.viewerEnabled = true;
+      session.playerName = (data.state && data.state.playerName) || 'Jugador 1';
+      session.partnerName = (data.state && data.state.partnerName) || 'Yukiho';
+      session.lastSeq = data.lastSeq || 0;
+      saveSession();
+      if (typeof enterSanctuaryFromGateway === 'function') enterSanctuaryFromGateway();
+      if (typeof switchVisualView === 'function') switchVisualView('map');
+      if (data.state) adoptRoomStateIntoStory(data.state, false);
+      syncViewerControlsLock();
+      updateModeButton();
+      renderDock(data.chatStatus);
+      startPolling();
+      closeOverlay('coopCloudModal');
+      showInGameToast({
+        badge: 'SOLO VISTA EN VIVO',
+        title: `Viendo sala ${rid}`,
+        body: 'Estás en Modo Espectador: no ocupas slot ni envías acciones.',
+        sender: 'Sistema de La Bóveda de los Frágiles',
+      });
+    } catch (err) {
+      session = prev;
+      try { sessionStorage.removeItem(VIEWER_STORAGE_KEY); } catch (_) {}
+      alert('No se pudo abrir en Modo Espectador: ' + err.message);
+    }
+  }
+
+  function exitViewerMode() {
+    stopPolling();
+    viewerRevoked = false;
+    try { sessionStorage.removeItem(VIEWER_STORAGE_KEY); } catch (_) {}
+    session = {
+      mode: 'solo_ai',
+      roomId: '',
+      role: 'player',
+      token: '',
+      joinCode: '',
+      agentApiKey: '',
+      viewerEnabled: false,
+      viewerToken: '',
+      playerName: '',
+      partnerName: '',
+      lastSeq: 0,
+    };
+    loadSession();
+    clearPendingTurnInLog();
+    if (typeof loadUserStory === 'function') loadUserStory();
+    syncViewerControlsLock();
+    updateModeButton();
+    renderDock();
+    if (isActive()) startPolling();
   }
 
   async function joinHumanRoom(roomId, joinCode, partnerName, originGender = 'femenino') {
@@ -565,8 +866,13 @@
         token: out.partnerToken,
         joinCode: String(joinCode || '').trim().toUpperCase(),
         agentApiKey: '',
+        viewerEnabled: Boolean(out.viewerEnabled),
+        viewerToken: out.viewerToken || '',
+        playerName: out.state && out.state.playerName || '',
+        partnerName: out.partnerName || '',
         lastSeq: out.lastSeq || 1,
       };
+      try { sessionStorage.removeItem(VIEWER_STORAGE_KEY); } catch (_) {}
       if (out.state) adoptRoomStateIntoStory(out.state);
       saveSession();
       updateModeButton();
@@ -637,7 +943,7 @@
         </div>
       </div>
 
-      ${session.roomId ? `
+      ${session.roomId && session.role !== 'viewer' ? `
         <div class="cc-card" style="margin-top:10px; border-color:rgba(56,189,248,.4);">
           <h4>📡 Sala activa: ${escapeHtmlLocal(session.roomId)} · Modo: ${escapeHtmlLocal(session.mode)}</h4>
           ${inviteUrl ? `
@@ -652,8 +958,35 @@
             <pre class="cc-code" id="ccAgentCodeBox">${escapeHtmlLocal(agentSnippet)}</pre>
             <button type="button" class="cc-btn amber" id="ccCopyAgentSnippet">Copiar instrucciones y llaves</button>
           ` : ''}
+          <div style="margin-top:6px; padding-top:8px; border-top:1px solid rgba(148,163,184,.2); display:flex; flex-direction:column; gap:6px;">
+            <div class="cc-dock-row" style="justify-content:space-between;">
+              <span style="font-size:11.5px; font-weight:700; color:#5eead4;">👁️ Modo Viewer / Compartir Pantalla (Solo Vista): <strong>${session.viewerEnabled ? 'ACTIVADO' : 'DESACTIVADO'}</strong></span>
+              <button type="button" class="cc-btn" id="ccBtnToggleViewer" style="${session.viewerEnabled ? 'border-color:#f472b6; color:#fbcfe8;' : 'border-color:#2dd4bf; color:#ccfbf1;'}">
+                ${session.viewerEnabled ? 'Desactivar Modo Viewer' : 'Activar Modo Viewer'}
+              </button>
+            </div>
+            ${session.viewerEnabled && getWatchUrl() ? `
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <input class="cc-input" style="flex:1; min-width:200px;" readonly value="${escapeHtmlLocal(getWatchUrl())}">
+                <button type="button" class="cc-btn" id="ccCopyWatchUrl" style="border-color:#2dd4bf; color:#ccfbf1;">Copiar Link Vista</button>
+                <button type="button" class="cc-btn amber" id="ccRotateWatchUrl">🔄 Nuevo Link</button>
+              </div>
+              <small style="color:#94a3b8; font-size:10.5px;">Este link solo permite ver la partida en vivo; no ocupa slot, no expulsa a nadie y no puede enviar turnos.</small>
+            ` : `
+              <small style="color:#94a3b8; font-size:10.5px;">Actívalo si quieres generar un link de solo vista para espectadores o compartir pantalla.</small>
+            `}
+          </div>
         </div>
       ` : ''}
+
+      <div class="cc-card" style="margin-top:10px;">
+        <h4>👁️ Entrar como Espectador (Solo Vista · sin ocupar slot)</h4>
+        <div class="cc-dock-row">
+          <input id="ccWatchRoomId" class="cc-input" style="max-width:130px;" placeholder="Sala (YK-...)">
+          <input id="ccWatchToken" class="cc-input" style="flex:1; min-width:170px;" placeholder="Token de vista (vwk_...)">
+          <button type="button" class="cc-btn" id="ccBtnWatchRoom" style="border-color:#2dd4bf; color:#ccfbf1;">Ver Partida en Vivo</button>
+        </div>
+      </div>
 
       <div class="cc-card" style="margin-top:10px;">
         <h4>🔗 Unirse a una sala existente (Jugador 2)</h4>
@@ -697,6 +1030,22 @@
       body.querySelector('#ccResumeToken').value,
       body.querySelector('#ccResumeAgentKey').value
     );
+    body.querySelector('#ccBtnWatchRoom').onclick = () => watchCloudRoom(
+      body.querySelector('#ccWatchRoomId').value,
+      body.querySelector('#ccWatchToken').value
+    );
+    const toggleViewerBtn = body.querySelector('#ccBtnToggleViewer');
+    if (toggleViewerBtn) {
+      toggleViewerBtn.onclick = () => setCloudViewerMode(!session.viewerEnabled);
+    }
+    const copyWatch = body.querySelector('#ccCopyWatchUrl');
+    if (copyWatch) {
+      copyWatch.onclick = () => copyWatchUrlToClipboard();
+    }
+    const rotateWatch = body.querySelector('#ccRotateWatchUrl');
+    if (rotateWatch) {
+      rotateWatch.onclick = () => setCloudViewerMode(true, true);
+    }
     const copyInv = body.querySelector('#ccCopyInvite');
     if (copyInv) {
       copyInv.onclick = () => navigator.clipboard && navigator.clipboard.writeText(inviteUrl);
@@ -899,9 +1248,15 @@
       const data = await apiCoop('GET', `/api/coop?roomId=${encodeURIComponent(rid)}&sinceSeq=0`);
       session.mode = data.mode || 'coop_agent';
       session.role = data.role || 'player';
+      session.viewerEnabled = Boolean(data.state && data.state.viewerEnabled);
+      session.viewerToken = (data.state && data.state.viewerToken) || '';
+      session.playerName = (data.state && data.state.playerName) || '';
+      session.partnerName = (data.state && data.state.partnerName) || '';
       session.lastSeq = data.lastSeq || 0;
+      try { sessionStorage.removeItem(VIEWER_STORAGE_KEY); } catch (_) {}
       if (data.state) adoptRoomStateIntoStory(data.state);
       saveSession();
+      syncViewerControlsLock();
       updateModeButton();
       renderDock(data.chatStatus);
       startPolling();
@@ -928,7 +1283,13 @@
     const urlJoin = params.get('join');
     const urlToken = params.get('token');
     const urlAgent = params.get('agent');
-    if (urlRoom && urlToken) {
+    const urlWatch = params.get('watch') || params.get('view');
+    if (urlRoom && urlWatch) {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+      watchCloudRoom(urlRoom, urlWatch);
+    } else if (urlRoom && urlToken) {
       if (window.history && window.history.replaceState) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
@@ -936,6 +1297,7 @@
     } else if (urlRoom && urlJoin) {
       joinHumanRoom(urlRoom, urlJoin, getPlayerName());
     } else if (isActive()) {
+      if (session.role === 'viewer') syncViewerControlsLock();
       renderDock();
       startPolling();
     }
@@ -959,6 +1321,9 @@
     openModeModal,
     openNotificationsModal,
     sendTurn,
+    watchCloudRoom,
+    exitViewerMode,
+    setCloudViewerMode,
     showInGameToast,
     refreshNotifications,
   };
