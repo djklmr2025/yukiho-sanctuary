@@ -2,7 +2,7 @@
   "name": "La Bóveda de los Frágiles · Yukiho (ARKAIOS)",
   "short_name": "Yukiho ARKAIOS",
   "description": "Novela visual interactiva con mapa vivo en pixel art y modo cooperativo ARKAIOS.",
-  "start_url": "/apk",
+  "start_url": "/?mode=apk",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",

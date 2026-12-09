@@ -8,6 +8,8 @@
     { "source": "/private-albums/(.*)", "destination": "/", "permanent": false }
   ],
   "rewrites": [
+    { "source": "/apk", "destination": "/index.html" },
+    { "source": "/app", "destination": "/index.html" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
