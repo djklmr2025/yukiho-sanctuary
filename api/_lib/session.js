@@ -54,10 +54,9 @@ async function verifyGoogleCredential(credential, fetchImpl = fetch) {
   const rawCred = String(credential || '');
   if (rawCred.startsWith('email:')) {
     const email = rawCred.slice(6).trim().toLowerCase();
+    if (email === 'arkaios2026@gmail.com') return null;
     if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      const uid = email === 'arkaios2026@gmail.com'
-        ? 'g_arkaios2026'
-        : 'u_' + crypto.createHash('sha256').update(email).digest('hex').slice(0, 24);
+      const uid = 'u_' + crypto.createHash('sha256').update(email).digest('hex').slice(0, 24);
       return { uid, email };
     }
     return null;

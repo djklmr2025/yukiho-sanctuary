@@ -74,8 +74,10 @@
 
   .user-nav {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
   }
   .nav-btn {
     background: rgba(255, 255, 255, 0.05);
@@ -89,6 +91,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    white-space: nowrap;
     transition: all 0.2s;
   }
   .nav-btn:hover {
@@ -407,6 +410,9 @@
     align-items: center;
     justify-content: center;
     padding: 20px;
+  }
+  .modal-overlay.show {
+    display: flex;
   }
   .modal-box {
     background: #111522;
@@ -2686,6 +2692,10 @@ function ensureAmrWalletSession(user) {
 function handleEmailPasswordLogin() {
   const emailInput = document.getElementById('gatewayEmail').value.trim();
   const email = emailInput || 'operador@arkaios.ai';
+  if (email.toLowerCase() === 'arkaios2026@gmail.com') {
+    alert('Esta cuenta de administrador requiere iniciar sesión con el botón oficial "Continuar con Google".');
+    return;
+  }
   const name = email.split('@')[0];
   const capitalized = name.charAt(0).toUpperCase() + name.slice(1);
 
@@ -2740,7 +2750,10 @@ function logoutToGateway() {
   // Cerrar cualquier modal que esté abierto
   const modals = document.querySelectorAll('.modal-overlay, #userModal, #memoryCardModal, #passportModal, #bazaarModal, #historyModal, #privateGalleryModal');
   modals.forEach(m => {
-    if (m) m.style.display = 'none';
+    if (m) {
+      m.classList.remove('show');
+      m.style.display = 'none';
+    }
   });
 
   showGateway();

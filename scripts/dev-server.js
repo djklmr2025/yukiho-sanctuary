@@ -130,8 +130,42 @@ function notifyBusOnChapterClose(result) {
   postBusMessage(content, 'Nina');
 }
 
+function findLatestCheckpointFile(dir) {
+  if (!dir || !fs.existsSync(dir)) return null;
+  const files = fs.readdirSync(dir)
+    .filter((f) => /^checkpoint_.*\.json$/i.test(f))
+    .map((f) => {
+      const fullPath = path.join(dir, f);
+      try {
+        return { filename: f, fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs };
+      } catch (_) {
+        return null;
+      }
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return files[0] || null;
+}
+
+function loadLatestCheckpointFromDir(bridge, dir) {
+  const latest = findLatestCheckpointFile(dir);
+  if (!latest) return null;
+  try {
+    const cp = JSON.parse(fs.readFileSync(latest.fullPath, 'utf8'));
+    const loaded = bridge.loadCheckpoint(cp);
+    console.log(`💾 Checkpoint restaurado: ${latest.filename} (Cap ${loaded.chapter}, Vínculo ${loaded.bondPercent}%, Coplay ${loaded.coplaySeconds}s)`);
+    return { ...loaded, filename: latest.filename };
+  } catch (err) {
+    console.warn(`⚠️ No se pudo cargar checkpoint ${latest.filename}:`, err.message);
+    return null;
+  }
+}
+
 function createDevServer({ bridge = null, onPlayerAction = null, onChapterClose = null, checkpointDir = null, responseLogger = null } = {}) {
   const activeBridge = bridge || createRoleplayBridge({ responseLogger });
+  if (checkpointDir && (!bridge || activeBridge.getState(0, null).state.chapter === 1)) {
+    loadLatestCheckpointFromDir(activeBridge, checkpointDir);
+  }
   return http.createServer((req, res) => {
     const url = new URL(req.url, `http://${DEFAULT_HOST}:${DEFAULT_PORT}`);
 
@@ -147,6 +181,16 @@ function createDevServer({ bridge = null, onPlayerAction = null, onChapterClose 
       }
       if (req.method === 'GET' && url.pathname === '/api/roleplay/agent-guide') {
         return sendJson(res, 200, activeBridge.getAgentGuide());
+      }
+      if (req.method === 'GET' && url.pathname === '/api/roleplay/latest-checkpoint') {
+        const latest = findLatestCheckpointFile(checkpointDir);
+        if (!latest) return sendJson(res, 404, { ok: false, error: 'No checkpoint found' });
+        try {
+          const checkpoint = JSON.parse(fs.readFileSync(latest.fullPath, 'utf8'));
+          return sendJson(res, 200, { ok: true, filename: latest.filename, checkpoint });
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: err.message });
+        }
       }
       if (req.method !== 'POST') {
         return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
@@ -246,4 +290,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createDevServer, notifyBusOnPlayerAction, notifyBusOnChapterClose };
+module.exports = { createDevServer, notifyBusOnPlayerAction, notifyBusOnChapterClose, loadLatestCheckpointFromDir };

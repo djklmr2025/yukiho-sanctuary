@@ -54,6 +54,7 @@ test('Google credential is checked for audience, issuer, expiry and verified ema
   assert.equal(await session.verifyGoogleCredential(jwt, fake({ ...good, email_verified: 'false' })), null);
   assert.equal(await session.verifyGoogleCredential(jwt, fake(good, false)), null);
   assert.equal(await session.verifyGoogleCredential('dev:ana', fake(good)), null, 'tokens de desarrollo no valen sin LEDGER_DEV');
+  assert.equal(await session.verifyGoogleCredential('email:arkaios2026@gmail.com', fake(good)), null, 'admin email requires real Google ID token');
 });
 
 test('wallet API: needs a session, never accepts a balance from the client', async () => {

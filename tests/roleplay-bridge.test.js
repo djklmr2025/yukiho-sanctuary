@@ -596,6 +596,47 @@ test('closes chapter cleanly via /api/roleplay/close-chapter, writes checkpoint 
   }
 });
 
+test('bridge loadCheckpoint restores chapter, bond, coplaySeconds, history and resists chapter-1 clobbering on syncFromBrowser', () => {
+  const bridge = createRoleplayBridge();
+  const cp = {
+    schema: 'yukiho-sanctuary-checkpoint-v1',
+    chapter: 31,
+    bondPercent: 100,
+    milestone: 'Fin del Capítulo 1 (Playtest)',
+    statusText: 'Descansando en tu cuarto',
+    location: { yukiho: 'recamara', jugador: 'sala' },
+    flags: { hypothermia_halted: true, dry_clothes: true, hot_cinnamon_tea: true, deep_trust: true },
+    presence: { coplaySeconds: 3675 },
+    recentHistory: [
+      { chapter: 30, playerChoice: 'Buenas noches', narration: 'Yukiho sonríe.', dialogue: 'Descansa.' },
+    ],
+  };
+
+  const loaded = bridge.loadCheckpoint(cp);
+  assert.equal(loaded.ok, true);
+  assert.equal(loaded.chapter, 31);
+  assert.equal(loaded.bondPercent, 100);
+  assert.equal(loaded.coplaySeconds, 3675);
+  assert.equal(loaded.state.location.yukiho, 'recamara');
+  assert.equal(loaded.state.location.jugador, 'sala');
+  assert.equal(loaded.state.recentHistory.length, 1);
+
+  // Simulate fresh browser tab syncing chapter 1 — must NOT overwrite chapter 31
+  const synced = bridge.syncFromBrowser({
+    active: true,
+    chapter: 1,
+    bondPercent: 20,
+    location: { yukiho: 'sala', jugador: 'sala' },
+    recentHistory: [],
+  });
+  assert.equal(synced.state.chapter, 31);
+  assert.equal(synced.state.bondPercent, 100);
+  assert.equal(synced.state.location.yukiho, 'recamara');
+  assert.equal(synced.state.recentHistory.length, 1);
+  assert.equal(synced.presence.coplaySeconds, 3675);
+});
+
+
 
 
 

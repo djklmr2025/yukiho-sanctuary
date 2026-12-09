@@ -928,6 +928,51 @@
     }
   }
 
+  function adoptServerStateIfAhead(catchup) {
+    if (typeof userState === 'undefined' || !userState || !catchup || !catchup.state) return false;
+    const srv = catchup.state;
+    const srvChap = Number(srv.chapter) || 1;
+    const curChap = Number(userState.chapter) || 1;
+    if (srvChap <= curChap) return false;
+
+    userState.chapter = srvChap;
+    if (Number.isFinite(Number(srv.bondPercent))) userState.bondPercent = Number(srv.bondPercent);
+    if (srv.milestone) userState.milestone = srv.milestone;
+    if (srv.statusText) userState.statusText = srv.statusText;
+    if (srv.location && typeof srv.location === 'object') {
+      userState.location = {
+        yukiho: srv.location.yukiho || 'sala',
+        jugador: srv.location.jugador || srv.location.saul || 'sala',
+      };
+    }
+    if (srv.flags && typeof srv.flags === 'object') {
+      userState.flags = { ...(userState.flags || {}), ...srv.flags };
+    }
+    if (Array.isArray(srv.recentHistory) && srv.recentHistory.length > 0) {
+      userState.history = srv.recentHistory.map((h) => ({
+        chapter: Number(h.chapter) || 0,
+        timestamp: h.timestamp || new Date().toISOString(),
+        playtimeOffset: null,
+        milestone: srv.milestone || null,
+        playerChoice: h.playerChoice || null,
+        narration: String(h.narration || ''),
+        dialogue: String(h.dialogue || ''),
+        bondAfter: userState.bondPercent,
+        options: Array.isArray(h.options) ? h.options.slice(0, 4) : [],
+      }));
+    }
+    const coplaySecs = Math.max(0, Math.floor(Number((catchup.presence && catchup.presence.coplaySeconds) || 0)));
+    if (coplaySecs > 0) {
+      userState.playtimeSeconds = Math.max(Number(userState.playtimeSeconds) || 0, coplaySecs);
+    }
+    userState.busy = false;
+    if (typeof renderAllHistory === 'function') renderAllHistory();
+    if (typeof checkUnlocks === 'function') checkUnlocks();
+    if (typeof updateStatus === 'function') updateStatus(userState.statusText);
+    if (typeof saveUserStory === 'function') saveUserStory(true);
+    return true;
+  }
+
   async function setActive(nextActive) {
     active = Boolean(nextActive);
     try { localStorage.setItem('yukiho_roleplay_nina', active ? '1' : '0'); } catch (_) {}
@@ -946,6 +991,7 @@
         if (catchup && catchup.presence) {
           presence = { ...presence, ...catchup.presence };
         }
+        adoptServerStateIfAhead(catchup);
         if (catchup && Array.isArray(catchup.events)) {
           for (const ev of catchup.events) {
             if (ev.seq > lastSeq) lastSeq = ev.seq;

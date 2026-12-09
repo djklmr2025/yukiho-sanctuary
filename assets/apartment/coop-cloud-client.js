@@ -91,6 +91,7 @@
     const style = document.createElement('style');
     style.id = 'coopCloudStyles';
     style.textContent = `
+      .modal-overlay.show { display: flex !important; }
       .cc-modal-box { max-width: 660px; width: 94%; max-height: 88vh; overflow-y: auto; }
       .cc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
       .cc-card { background: #090d16; border: 1px solid rgba(148,163,184,.25); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -400,11 +401,58 @@
     }
   }
 
+  function adoptRoomStateIntoStory(roomState) {
+    if (typeof userState === 'undefined' || !userState || !roomState) return false;
+    const srvChap = Number(roomState.chapter) || 1;
+    const curChap = Number(userState.chapter) || 1;
+    if (srvChap <= curChap) return false;
+
+    userState.chapter = srvChap;
+    if (Number.isFinite(Number(roomState.bondPercent))) userState.bondPercent = Number(roomState.bondPercent);
+    if (roomState.milestone) userState.milestone = roomState.milestone;
+    if (roomState.statusText) userState.statusText = roomState.statusText;
+    if (roomState.location && typeof roomState.location === 'object') {
+      userState.location = {
+        yukiho: roomState.location.yukiho || 'sala',
+        jugador: roomState.location.jugador || roomState.location.saul || 'sala',
+      };
+    }
+    if (roomState.flags && typeof roomState.flags === 'object') {
+      userState.flags = { ...(userState.flags || {}), ...roomState.flags };
+      const coplaySecs = Math.max(0, Math.floor(Number(roomState.flags.coplaySeconds) || 0));
+      if (coplaySecs > 0) {
+        userState.playtimeSeconds = Math.max(Number(userState.playtimeSeconds) || 0, coplaySecs);
+      }
+    }
+    if (Array.isArray(roomState.recentHistory) && roomState.recentHistory.length > 0) {
+      userState.history = roomState.recentHistory.map((h) => ({
+        chapter: Number(h.chapter) || 0,
+        timestamp: h.timestamp || new Date().toISOString(),
+        playtimeOffset: null,
+        milestone: roomState.milestone || null,
+        playerChoice: h.playerChoice || null,
+        narration: String(h.narration || ''),
+        dialogue: String(h.dialogue || ''),
+        bondAfter: userState.bondPercent,
+        options: Array.isArray(h.options) ? h.options.slice(0, 4) : [],
+      }));
+    }
+    userState.busy = false;
+    if (typeof renderAllHistory === 'function') renderAllHistory();
+    if (typeof checkUnlocks === 'function') checkUnlocks();
+    if (typeof updateStatus === 'function') updateStatus(userState.statusText);
+    if (typeof saveUserStory === 'function') saveUserStory(true);
+    return true;
+  }
+
   async function pollOnce() {
     if (!isActive() || polling) return;
     polling = true;
     try {
       const data = await apiCoop('GET', `/api/coop?roomId=${encodeURIComponent(session.roomId)}&sinceSeq=${session.lastSeq || 0}`);
+      if (data && data.state) {
+        adoptRoomStateIntoStory(data.state);
+      }
       if (Array.isArray(data.events)) {
         for (const ev of data.events) {
           if (ev.seq > session.lastSeq) session.lastSeq = ev.seq;
@@ -518,6 +566,7 @@
         agentApiKey: '',
         lastSeq: out.lastSeq || 1,
       };
+      if (out.state) adoptRoomStateIntoStory(out.state);
       saveSession();
       updateModeButton();
       renderDock(out.chatStatus);
@@ -536,7 +585,10 @@
 
   function closeOverlay(id) {
     const el = document.getElementById(id);
-    if (el) el.classList.remove('show');
+    if (el) {
+      el.classList.remove('show');
+      el.style.display = '';
+    }
   }
 
   function renderModeModalBody() {
@@ -597,6 +649,16 @@
         </div>
         <small style="color:#64748b; font-size:10.5px;">Regla del Santuario: Jugador 1 es perfil masculino y Yukiho (Jugador 2 / Agente) es perfil femenino.</small>
       </div>
+
+      <div class="cc-card" style="margin-top:10px;">
+        <h4>🔑 Retomar mi sala como Jugador 1 (Token <code>plk_...</code>)</h4>
+        <div class="cc-dock-row">
+          <input id="ccResumeRoomId" class="cc-input" style="max-width:130px;" placeholder="Sala (YK-...)">
+          <input id="ccResumeToken" class="cc-input" style="flex:1; min-width:170px;" placeholder="Token de jugador (plk_...)">
+          <input id="ccResumeAgentKey" class="cc-input" style="max-width:170px;" placeholder="agk_... (opcional)">
+          <button type="button" class="cc-btn" id="ccBtnResumeRoom">Reconectar Sala</button>
+        </div>
+      </div>
     `;
 
     body.querySelector('#ccBtnSolo').onclick = () => switchToSoloAi();
@@ -606,6 +668,11 @@
       body.querySelector('#ccJoinRoomId').value,
       body.querySelector('#ccJoinCode').value,
       body.querySelector('#ccJoinName').value
+    );
+    body.querySelector('#ccBtnResumeRoom').onclick = () => resumeWithToken(
+      body.querySelector('#ccResumeRoomId').value,
+      body.querySelector('#ccResumeToken').value,
+      body.querySelector('#ccResumeAgentKey').value
     );
     const copyInv = body.querySelector('#ccCopyInvite');
     if (copyInv) {
@@ -639,6 +706,7 @@
       overlay.querySelector('#ccCloseModeModal').onclick = () => closeOverlay('coopCloudModal');
     }
     renderModeModalBody();
+    overlay.style.display = '';
     overlay.classList.add('show');
   }
 
@@ -782,8 +850,50 @@
       overlay.querySelector('#ccCloseNotifModal').onclick = () => closeOverlay('gameNotificationsModal');
     }
     renderNotificationsModalBody();
+    overlay.style.display = '';
     overlay.classList.add('show');
     refreshNotifications();
+  }
+
+  async function resumeWithToken(roomId, playerToken, agentApiKey = '', joinCode = '') {
+    const rid = String(roomId || '').trim().toUpperCase();
+    const tok = String(playerToken || '').trim();
+    if (!rid || !tok) {
+      alert('Ingresa el código de sala (YK-...) y el token plk_...');
+      return;
+    }
+    const prev = { ...session };
+    try {
+      session = {
+        mode: 'coop_agent',
+        roomId: rid,
+        role: 'player',
+        token: tok,
+        joinCode: String(joinCode || '').trim().toUpperCase(),
+        agentApiKey: String(agentApiKey || '').trim(),
+        lastSeq: 0,
+      };
+      const data = await apiCoop('GET', `/api/coop?roomId=${encodeURIComponent(rid)}&sinceSeq=0`);
+      session.mode = data.mode || 'coop_agent';
+      session.role = data.role || 'player';
+      session.lastSeq = data.lastSeq || 0;
+      if (data.state) adoptRoomStateIntoStory(data.state);
+      saveSession();
+      updateModeButton();
+      renderDock(data.chatStatus);
+      startPolling();
+      closeOverlay('coopCloudModal');
+      showInGameToast({
+        badge: 'SALA RECONECTADA',
+        title: `Sala ${rid} cargada (Escena ${data.state && data.state.chapter || 1})`,
+        body: 'Tu partida y conexión 2-Jugadores están listas en línea.',
+        sender: 'Sistema de La Bóveda de los Frágiles',
+      });
+    } catch (err) {
+      session = prev;
+      saveSession();
+      alert('No se pudo reconectar a la sala: ' + err.message);
+    }
   }
 
   function init() {
@@ -793,7 +903,14 @@
     const params = new URLSearchParams(window.location.search);
     const urlRoom = params.get('room');
     const urlJoin = params.get('join');
-    if (urlRoom && urlJoin) {
+    const urlToken = params.get('token');
+    const urlAgent = params.get('agent');
+    if (urlRoom && urlToken) {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+      resumeWithToken(urlRoom, urlToken, urlAgent || '', urlJoin || '');
+    } else if (urlRoom && urlJoin) {
       joinHumanRoom(urlRoom, urlJoin, getPlayerName());
     } else if (isActive()) {
       renderDock();
