@@ -1705,14 +1705,6 @@
     </div>
 
     <!-- O UTILIZA DIVIDER -->
-    <button class="gateway-quick-btn" onclick="quickLoginArkaios()">
-      ⚡ Acceso Rápido como arkaios2026@gmail.com
-    </button>
-
-    <div class="gateway-notice">
-      ℹ️ Si Google marca <em>Error 400: origin_mismatch</em>, pulsa el botón de <strong>Acceso Rápido</strong> arriba o usa tu email abajo. (Para autorizar Google One Tap en Vercel, agrega <code>https://yukiho-sanctuary.vercel.app</code> a tu consola de Google Cloud).
-    </div>
-
     <div class="gateway-divider">
       <span>O UTILIZA CUALQUIER EMAIL / ALIAS</span>
     </div>
@@ -2020,7 +2012,7 @@
           📥 Exportar Memory Card (.sav)
         </button>
         <button class="nav-btn" style="flex:1; justify-content:center;" onclick="document.getElementById('memCardFileInput').click()">
-          📤 Importar Memory Card (.sav)
+          📤 Importar Memory Card / Checkpoint (.sav, .json)
         </button>
         <input type="file" id="memCardFileInput" accept=".json,.sav,.arkaios-sav" style="display:none;" onchange="importMemoryCardFile(event)">
         <button class="nav-btn" style="flex:1; justify-content:center; background:rgba(245,158,11,0.15); color:var(--accent-amber); border-color:rgba(245,158,11,0.3);" onclick="copyCloudSaveCode()">
@@ -2464,6 +2456,7 @@ function getCloudDocId(user) {
 async function syncUserWithArkaiosCloud(user, googleJwt) {
   initArkaiosCloud();
   if (!arkaiosDb) return;
+  isCloudSynced = false;
   try {
     let fbUser = arkaiosAuth ? arkaiosAuth.currentUser : null;
     if (googleJwt && (!fbUser || fbUser.email !== user.email)) {
@@ -2503,6 +2496,14 @@ async function syncUserWithArkaiosCloud(user, googleJwt) {
           userState.bondPercent = Math.max(userState.bondPercent || 20, cs.bondPercent);
         }
       }
+      // 3. Partida completa: si la nube va más adelante que este navegador, cargarla.
+      const story = data.yukiho_story;
+      if (story && Array.isArray(story.history) && Number(story.chapter) > (Number(userState.chapter) || 1)) {
+        adoptCloudStory(story, data.yukiho_state);
+        console.log(`☁️ Partida cargada desde la nube: escena ${story.chapter}`);
+      } else if (story && Number(story.playtimeSeconds) > (Number(userState.playtimeSeconds) || 0)) {
+        userState.playtimeSeconds = Number(story.playtimeSeconds);
+      }
       isCloudSynced = true;
       console.log(`☁️ Sincronizado en la nube: ${user.email}`);
     } else {
@@ -2519,7 +2520,8 @@ async function syncUserWithArkaiosCloud(user, googleJwt) {
           unlockedRoutes: userState.unlockedRoutes || [],
           equippedOutfit: userState.equippedOutfit || "casual_oversized",
           bondPercent: userState.bondPercent || 20
-        }
+        },
+        yukiho_story: buildCloudStoryState()
       }, { merge: true });
       isCloudSynced = true;
     }
@@ -2535,10 +2537,61 @@ async function syncUserWithArkaiosCloud(user, googleJwt) {
   }
 }
 
+// Partida completa (capítulo, tiempo, historial reciente) para cargarla en cualquier navegador.
+const CLOUD_HISTORY_LIMIT = 40;
+function cutText(v, max) {
+  return v == null ? null : String(v).slice(0, max);
+}
+function buildCloudStoryState() {
+  const hist = Array.isArray(userState.history) ? userState.history.slice(-CLOUD_HISTORY_LIMIT) : [];
+  return JSON.parse(JSON.stringify({
+    chapter: Number(userState.chapter) || 1,
+    playtimeSeconds: Math.floor(Number(userState.playtimeSeconds) || 0),
+    statusText: cutText(userState.statusText || '', 200),
+    location: userState.location || null,
+    flags: userState.flags || {},
+    protagonistName: userState.protagonistName || null,
+    coplay: userState.coplay || null,
+    importedCheckpoints: Array.isArray(userState.importedCheckpoints) ? userState.importedCheckpoints.slice(-20) : [],
+    history: hist.map((h) => ({
+      chapter: Number(h.chapter) || 0,
+      timestamp: h.timestamp || null,
+      milestone: cutText(h.milestone, 140),
+      playerChoice: cutText(h.playerChoice, 700),
+      narration: cutText(h.narration, 1500),
+      dialogue: cutText(h.dialogue, 1200),
+      bondAfter: Number.isFinite(Number(h.bondAfter)) ? Number(h.bondAfter) : null,
+      options: Array.isArray(h.options) ? h.options.slice(0, 4).map((o) => cutText(o, 200)) : []
+    })),
+    storySavedAt: new Date().toISOString()
+  }));
+}
+
+function adoptCloudStory(story, cloudState) {
+  userState.chapter = Math.max(1, Number(story.chapter) || 1);
+  userState.playtimeSeconds = Math.max(Number(userState.playtimeSeconds) || 0, Number(story.playtimeSeconds) || 0);
+  userState.history = story.history.map((h) => ({ ...h, playtimeOffset: null, options: Array.isArray(h.options) ? h.options : [] }));
+  if (story.location) userState.location = story.location;
+  if (story.flags) userState.flags = { ...(userState.flags || {}), ...story.flags };
+  if (story.statusText) userState.statusText = story.statusText;
+  if (story.protagonistName && !userState.protagonistName) userState.protagonistName = story.protagonistName;
+  if (story.coplay) userState.coplay = story.coplay;
+  if (Array.isArray(story.importedCheckpoints)) userState.importedCheckpoints = story.importedCheckpoints;
+  if (cloudState && cloudState.milestone) userState.milestone = cloudState.milestone;
+  if (cloudState && Number.isFinite(Number(cloudState.bondPercent))) userState.bondPercent = Number(cloudState.bondPercent);
+  userState.busy = false;
+  renderAllHistory();
+  checkUnlocks();
+  updateStatus(userState.statusText);
+}
+
 // Guardar cambios en Firestore
 async function pushStateToArkaiosCloud() {
   initArkaiosCloud();
   if (!arkaiosDb || !currentUser || currentUser.id === "local_guest") return;
+  // No subir nada hasta haber leído la nube de esta cuenta: una partida nueva del navegador
+  // no debe pisar el progreso guardado en otro dispositivo.
+  if (!isCloudSynced) return;
   try {
     const docId = getCloudDocId(currentUser);
     const userDocRef = arkaiosDb.collection('users').doc(docId);
@@ -2555,7 +2608,8 @@ async function pushStateToArkaiosCloud() {
         equippedOutfit: userState.equippedOutfit || "casual_oversized",
         bondPercent: userState.bondPercent || 20,
         milestone: userState.milestone || "Llegada al Refugio"
-      }
+      },
+      yukiho_story: buildCloudStoryState()
     }, { merge: true });
 
     updateCloudStatusBadge(true);
@@ -2617,7 +2671,8 @@ function ensureAmrWalletSession(user) {
       return res;
     }).catch(() => null);
   }
-  const email = (user && user.email) ? String(user.email).trim().toLowerCase() : 'arkaios2026@gmail.com';
+  const email = (user && user.email) ? String(user.email).trim().toLowerCase() : '';
+  if (!email) return Promise.resolve(null);
   return AmrWallet.login('email:' + email).then((res) => {
     updateCloudStatusBadge(true);
     checkDailyAttendance();
@@ -3179,22 +3234,6 @@ function editProtagonistName() {
   }
 }
 
-function quickLoginArkaios() {
-  currentUser = {
-    id: "arkaios_admin_2026",
-    name: "arkaios2026",
-    email: "arkaios2026@gmail.com",
-    picture: "https://api.dicebear.com/7.x/bottts/svg?seed=Arkaios2026"
-  };
-  localStorage.setItem('arkaios_current_user', JSON.stringify(currentUser));
-  updateUserUI();
-  loadUserStory();
-  registerUserInCentralDb(currentUser);
-  ensureAmrWalletSession(currentUser);
-  checkDailyAttendance();
-  enterSanctuaryFromGateway();
-  syncUserWithArkaiosCloud(currentUser, null);
-}
 
 
 // ── ARKAIOS PASSPORT & RETENCIÓN DE USUARIOS ─────────────────
@@ -4076,6 +4115,10 @@ function importMemoryCardFile(event) {
   reader.onload = function(e) {
     try {
       const parsed = JSON.parse(e.target.result);
+      if (isRoleplayCheckpoint(parsed)) {
+        importRoleplayCheckpoint(parsed);
+        return;
+      }
       if (!parsed.memoryCard || !parsed.memoryCard.slots) {
         throw new Error("Formato de Memory Card inválido.");
       }
@@ -4094,6 +4137,83 @@ function importMemoryCardFile(event) {
     }
   };
   reader.readAsText(file);
+  event.target.value = '';
+}
+
+// ── CHECKPOINTS DEL PUENTE DE ROL (Nina local / sala cloud) ────
+function isRoleplayCheckpoint(obj) {
+  return Boolean(obj && typeof obj === 'object' && !obj.memoryCard
+    && Array.isArray(obj.recentHistory) && Number.isFinite(Number(obj.chapter))
+    && (obj.schema === 'yukiho-sanctuary-checkpoint-v1' || obj.sessionId || obj.roomId || obj.milestone));
+}
+
+function importRoleplayCheckpoint(cp) {
+  const when = cp.closedAt || cp.savedAt || '';
+  const cpId = `${cp.sessionId || cp.roomId || 'cp'}@${when || cp.chapter}`;
+  const imported = Array.isArray(userState.importedCheckpoints) ? userState.importedCheckpoints : [];
+  const already = imported.includes(cpId);
+  const coplay = Math.max(0, Math.floor(Number((cp.presence && cp.presence.coplaySeconds) || cp.coplaySeconds || 0)));
+  const bond = Math.max(0, Math.min(100, Math.round(Number(cp.bondPercent) || 20)));
+  const history = cp.recentHistory
+    .filter((h) => h && typeof h === 'object')
+    .map((h) => ({
+      chapter: Number(h.chapter) || 0,
+      timestamp: h.timestamp || when || new Date().toISOString(),
+      playtimeOffset: null,
+      milestone: cp.milestone || null,
+      playerChoice: h.playerChoice || null,
+      narration: String(h.narration || ''),
+      dialogue: String(h.dialogue || ''),
+      bondAfter: bond,
+      options: Array.isArray(h.options) ? h.options.slice(0, 4) : []
+    }));
+
+  const lines = [
+    `Checkpoint: ${cp.title || cp.milestone || 'Partida guardada'}`,
+    `Escena ${cp.chapter} · Confianza ${bond}% · ${history.length} diálogos recientes`
+  ];
+  if (coplay) lines.push(`Tiempo jugado en ese puente: ${formatPlaytime(coplay)}${already ? ' (ya sumado antes, no se repite)' : ' (se suma a tu tiempo total)'}`);
+  lines.push('', 'Esto reemplaza la partida actual de esta cuenta. ¿Continuar?');
+  if (!confirm(lines.join('\n'))) return false;
+
+  const flags = { ...(userState.flags || {}) };
+  if (cp.flags && typeof cp.flags === 'object') {
+    for (const [k, v] of Object.entries(cp.flags)) {
+      if (['boolean', 'number', 'string'].includes(typeof v)) flags[k] = v;
+    }
+  }
+  const prevPlay = Number(userState.playtimeSeconds) || 0;
+  const partner = cp.agentName || (cp.roles && cp.roles.yukiho && cp.roles.yukiho.displayName) || 'Yukiho';
+  userState = {
+    ...userState,
+    chapter: Math.max(1, Math.round(Number(cp.chapter) || 1)),
+    bondPercent: bond,
+    milestone: cp.milestone || cp.title || userState.milestone || 'Llegada al Refugio',
+    statusText: cp.statusText || '',
+    location: {
+      yukiho: (cp.location && cp.location.yukiho) || 'sala',
+      jugador: (cp.location && (cp.location.jugador || cp.location.saul)) || 'sala'
+    },
+    flags,
+    history,
+    busy: false,
+    playtimeSeconds: already ? prevPlay : prevPlay + coplay,
+    coplay: {
+      seconds: (userState.coplay && !already ? Number(userState.coplay.seconds) || 0 : 0) + coplay,
+      partner,
+      lastCheckpointId: cpId,
+      responseTimes: cp.responseTimeSummary || cp.responseMetrics || null
+    },
+    importedCheckpoints: already ? imported : [...imported, cpId].slice(-20)
+  };
+
+  renderAllHistory();
+  checkUnlocks();
+  updateStatus(userState.statusText);
+  saveUserStory(true);
+  renderMemoryCardSlots();
+  alert(`¡Checkpoint cargado! Escena ${userState.chapter} · Confianza ${bond}% · ⏱️ ${formatPlaytime(userState.playtimeSeconds)}.`);
+  return true;
 }
 
 function copyCloudSaveCode() {

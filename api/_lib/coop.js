@@ -493,7 +493,9 @@ async function submitPartnerReply({
         'Preguntarle cómo se siente ahora',
       ];
 
+    const pendingPlayerText = room.pendingTurn ? room.pendingTurn.playerText : null;
     const scene = {
+      pendingPlayerText,
       narration: cleanNarration || 'Yukiho responde con serenidad desde su lugar en el departamento.',
       dialogue: cleanDialogue,
       status_text: room.statusText,
@@ -504,7 +506,6 @@ async function submitPartnerReply({
       actor: room.partnerName || (role === 'agent' ? 'Agente Externo' : 'Jugador 2'),
     };
 
-    const pendingPlayerText = room.pendingTurn ? room.pendingTurn.playerText : null;
     room.recentHistory = [
       ...(Array.isArray(room.recentHistory) ? room.recentHistory : []),
       {
