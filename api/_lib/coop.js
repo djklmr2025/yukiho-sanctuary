@@ -24,7 +24,8 @@ const DEFAULT_ROOMS = Object.freeze([
 const VALID_MODES = new Set(['solo_ai', 'coop_human', 'coop_agent', 'agent_vs_agent']);
 const MAX_EVENTS = 100;
 const MAX_HISTORY = 12;
-const ONLINE_TTL_MS = 35000;
+const ONLINE_TTL_MS = 90000;
+const PRESENCE_WRITE_THROTTLE_MS = 45000;
 const TYPING_TTL_MS = 8000;
 
 let coopStoreOverride = null;
@@ -394,46 +395,70 @@ async function getRoomState({ roomId, token, sinceSeq = 0 } = {}, storeOverride 
   const nowMs = Date.now();
   const since = Math.max(0, Number(sinceSeq) || 0);
 
-  return store.runTransaction(async (tx) => {
-    const room = await tx.get(`coop_rooms/${rid}`);
-    if (!room) throw new CoopError(404, 'Sala no encontrada.');
-    const role = authenticateRole(room, token);
-    if (role !== 'viewer') {
-      room.presence = room.presence || {};
-      room.chatStatus = room.chatStatus || {};
-      let shouldWrite = false;
-      if (role === 'player') {
-        const prevSeen = Number(room.presence.playerLastSeenMs || 0);
-        const prevReadSeq = Number(room.chatStatus.playerReadSeq || 0);
-        const nextReadSeq = Math.max(prevReadSeq, Number(room.lastSeq || 0));
-        shouldWrite = (nowMs - prevSeen) >= 10000 || nextReadSeq > prevReadSeq;
-        room.presence.playerLastSeenMs = nowMs;
-        room.chatStatus.playerReadSeq = nextReadSeq;
-      } else {
-        const prevSeen = Number(room.presence.partnerLastSeenMs || 0);
-        const prevReadSeq = Number(room.chatStatus.partnerReadSeq || 0);
-        const nextReadSeq = Math.max(prevReadSeq, Number(room.lastSeq || 0));
-        shouldWrite = (nowMs - prevSeen) >= 10000 || nextReadSeq > prevReadSeq;
-        room.presence.partnerLastSeenMs = nowMs;
-        room.chatStatus.partnerReadSeq = nextReadSeq;
-      }
-      if (shouldWrite) {
-        tx.set(`coop_rooms/${rid}`, room);
+  let room = typeof store.get === 'function'
+    ? await store.get(`coop_rooms/${rid}`)
+    : await store.runTransaction(async (tx) => tx.get(`coop_rooms/${rid}`));
+  if (!room) throw new CoopError(404, 'Sala no encontrada.');
+  const role = authenticateRole(room, token);
+
+  let shouldWrite = false;
+  if (role !== 'viewer') {
+    room.presence = room.presence || {};
+    room.chatStatus = room.chatStatus || {};
+    if (role === 'player') {
+      const prevSeen = Number(room.presence.playerLastSeenMs || 0);
+      const prevReadSeq = Number(room.chatStatus.playerReadSeq || 0);
+      const nextReadSeq = Math.max(prevReadSeq, Number(room.lastSeq || 0));
+      shouldWrite = (nowMs - prevSeen) >= PRESENCE_WRITE_THROTTLE_MS || nextReadSeq > prevReadSeq;
+      room.presence.playerLastSeenMs = nowMs;
+      room.chatStatus.playerReadSeq = nextReadSeq;
+    } else {
+      const prevSeen = Number(room.presence.partnerLastSeenMs || 0);
+      const prevReadSeq = Number(room.chatStatus.partnerReadSeq || 0);
+      const nextReadSeq = Math.max(prevReadSeq, Number(room.lastSeq || 0));
+      shouldWrite = (nowMs - prevSeen) >= PRESENCE_WRITE_THROTTLE_MS || nextReadSeq > prevReadSeq;
+      room.presence.partnerLastSeenMs = nowMs;
+      room.chatStatus.partnerReadSeq = nextReadSeq;
+    }
+  }
+
+  if (shouldWrite) {
+    try {
+      room = await store.runTransaction(async (tx) => {
+        const fresh = await tx.get(`coop_rooms/${rid}`);
+        if (!fresh) throw new CoopError(404, 'Sala no encontrada.');
+        fresh.presence = fresh.presence || {};
+        fresh.chatStatus = fresh.chatStatus || {};
+        if (role === 'player') {
+          fresh.presence.playerLastSeenMs = nowMs;
+          fresh.chatStatus.playerReadSeq = Math.max(Number(fresh.chatStatus.playerReadSeq || 0), Number(fresh.lastSeq || 0));
+        } else {
+          fresh.presence.partnerLastSeenMs = nowMs;
+          fresh.chatStatus.partnerReadSeq = Math.max(Number(fresh.chatStatus.partnerReadSeq || 0), Number(fresh.lastSeq || 0));
+        }
+        tx.set(`coop_rooms/${rid}`, fresh);
+        return fresh;
+      });
+    } catch (err) {
+      // Do not break read polling if Firestore daily free write quota is exhausted (HTTP 429)
+      if (!/429|RESOURCE_EXHAUSTED|quota/i.test(String(err && err.message || ''))) {
+        throw err;
       }
     }
-    const snap = buildPublicSnapshot(room, nowMs, role);
-    return {
-      ok: true,
-      roomId: rid,
-      mode: room.mode,
-      role,
-      state: snap,
-      chatStatus: snap.chatStatus,
-      agentGuide: role === 'viewer' ? null : snap.agentGuide,
-      events: (room.events || []).filter((e) => e.seq > since),
-      lastSeq: room.lastSeq,
-    };
-  });
+  }
+
+  const snap = buildPublicSnapshot(room, nowMs, role);
+  return {
+    ok: true,
+    roomId: rid,
+    mode: room.mode,
+    role,
+    state: snap,
+    chatStatus: snap.chatStatus,
+    agentGuide: role === 'viewer' ? null : snap.agentGuide,
+    events: (room.events || []).filter((e) => e.seq > since),
+    lastSeq: room.lastSeq,
+  };
 }
 
 async function setTyping({ roomId, token, typing = false } = {}, storeOverride = null) {

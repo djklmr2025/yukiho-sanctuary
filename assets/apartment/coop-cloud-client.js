@@ -41,6 +41,7 @@
   let pollTimer = null;
   let polling = false;
   let viewerRevoked = false;
+  let viewerHydrated = false;
   let lastNoticeId = '';
   let cachedNotices = [];
   let cachedPrefs = { browserPush: false, emailOptIn: false, email: '', frequency: 'turn' };
@@ -610,6 +611,10 @@
         if (data.state.viewerToken) session.viewerToken = data.state.viewerToken;
         if (data.state.playerName) session.playerName = data.state.playerName;
         if (data.state.partnerName) session.partnerName = data.state.partnerName;
+        if (session.role === 'viewer' && !viewerHydrated) {
+          viewerHydrated = true;
+          adoptRoomStateIntoStory(data.state, false);
+        }
       }
       if (Array.isArray(data.events)) {
         for (const ev of data.events) {
@@ -805,6 +810,7 @@
       saveSession();
       if (typeof enterSanctuaryFromGateway === 'function') enterSanctuaryFromGateway();
       if (typeof switchVisualView === 'function') switchVisualView('map');
+      viewerHydrated = true;
       if (data.state) adoptRoomStateIntoStory(data.state, false);
       syncViewerControlsLock();
       updateModeButton();
@@ -1297,7 +1303,13 @@
     } else if (urlRoom && urlJoin) {
       joinHumanRoom(urlRoom, urlJoin, getPlayerName());
     } else if (isActive()) {
-      if (session.role === 'viewer') syncViewerControlsLock();
+      if (session.role === 'viewer') {
+        setTimeout(() => {
+          if (typeof enterSanctuaryFromGateway === 'function') enterSanctuaryFromGateway();
+          if (typeof switchVisualView === 'function') switchVisualView('map');
+          syncViewerControlsLock();
+        }, 60);
+      }
       renderDock();
       startPolling();
     }

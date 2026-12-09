@@ -8,6 +8,9 @@ function createMemoryStore(initial = {}) {
   let chain = Promise.resolve();
   return {
     docs,
+    async get(p) {
+      return docs.has(p) ? structuredClone(docs.get(p)) : null;
+    },
     runTransaction(fn) {
       const run = chain.then(async () => {
         const writes = new Map();
@@ -143,6 +146,15 @@ function getFirestoreStore() {
   }
 
   firestoreStore = {
+    async get(p) {
+      const token = await getAccessToken();
+      const r = await restJson(`${docsBase}/${encodeDocPath(p)}`, 'GET', token);
+      if (r.status === 404) return null;
+      if (!r.ok) {
+        throw new Error(`Firestore get failed (HTTP ${r.status}): ${r.text}`);
+      }
+      return fromFirestoreFields((r.data && r.data.fields) || {});
+    },
     async runTransaction(fn) {
       const token = await getAccessToken();
       for (let attempt = 0; attempt < 4; attempt += 1) {
