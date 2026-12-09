@@ -450,9 +450,6 @@
     polling = true;
     try {
       const data = await apiCoop('GET', `/api/coop?roomId=${encodeURIComponent(session.roomId)}&sinceSeq=${session.lastSeq || 0}`);
-      if (data && data.state) {
-        adoptRoomStateIntoStory(data.state);
-      }
       if (Array.isArray(data.events)) {
         for (const ev of data.events) {
           if (ev.seq > session.lastSeq) session.lastSeq = ev.seq;
