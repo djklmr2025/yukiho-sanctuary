@@ -104,7 +104,15 @@ function randomCode(len = 6) {
 }
 
 function generateViewerToken() {
-  return `vwk_${crypto.randomBytes(16).toString('base64url')}`;
+  return `vwk_${randomCode(12)}`;
+}
+
+function normalizeViewerToken(raw) {
+  const s = String(raw || '').trim();
+  if (/^vwk_[A-Za-z0-9]{12}$/.test(s)) {
+    return `vwk_${s.slice(4).toUpperCase()}`;
+  }
+  return s;
 }
 
 function appendRoomEvent(room, type, details, nowMs) {
@@ -220,8 +228,9 @@ function authenticateRole(room, token) {
   if (safeHashMatch(raw, room.playerTokenHash)) return 'player';
   if (room.partnerTokenHash && safeHashMatch(raw, room.partnerTokenHash)) return 'partner';
   if (room.agentApiKeyHash && safeHashMatch(raw, room.agentApiKeyHash)) return 'agent';
-  const matchesViewer = (room.viewerTokenHash && safeHashMatch(raw, room.viewerTokenHash))
-    || (room.viewerToken && raw === room.viewerToken);
+  const normViewer = normalizeViewerToken(raw);
+  const matchesViewer = (room.viewerTokenHash && (safeHashMatch(normViewer, room.viewerTokenHash) || safeHashMatch(raw, room.viewerTokenHash)))
+    || (room.viewerToken && (normViewer === room.viewerToken || raw === room.viewerToken));
   if (matchesViewer) {
     if (!room.viewerEnabled) {
       throw new CoopError(403, 'El modo espectador está desactivado por los jugadores de esta sala.', 'VIEWER_DISABLED');

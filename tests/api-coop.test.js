@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createMemoryStore } = require('../api/_lib/stores.js');
+const { createMemoryStore, toFirestoreFields, fromFirestoreFields } = require('../api/_lib/stores.js');
 const coop = require('../api/_lib/coop.js');
 const notifications = require('../api/_lib/notifications.js');
 const { createDevServer } = require('../scripts/dev-server.js');
@@ -123,6 +123,33 @@ test('Human vs Human coop room enforces joinCode, originGender, turns, emotes, a
   }
 });
 
+test('Firestore REST field serialization round-trips nested room and wallet objects accurately', () => {
+  const sample = {
+    roomId: 'YK-54F792',
+    chapter: 31,
+    ratio: 1.5,
+    viewerEnabled: true,
+    pendingTurn: null,
+    tags: ['sala', 'cocina', 2],
+    flags: { hot_cinnamon_tea: true, deep_trust: false },
+    recentHistory: [{ chapter: 1, playerChoice: null, dialogue: 'Hola' }],
+    omitMe: undefined,
+  };
+  const fields = toFirestoreFields(sample);
+  assert.equal('omitMe' in fields, false);
+  const back = fromFirestoreFields(fields);
+  assert.deepEqual(back, {
+    roomId: 'YK-54F792',
+    chapter: 31,
+    ratio: 1.5,
+    viewerEnabled: true,
+    pendingTurn: null,
+    tags: ['sala', 'cocina', 2],
+    flags: { hot_cinnamon_tea: true, deep_trust: false },
+    recentHistory: [{ chapter: 1, playerChoice: null, dialogue: 'Hola' }],
+  });
+});
+
 test('External generic agent authenticates via agk_ API key without browser Referer, switches mode cleanly, and saves checkpoint', async () => {
   const ctx = await startTestServer();
   const browserHeaders = {
@@ -236,6 +263,33 @@ test('External generic agent authenticates via agk_ API key without browser Refe
   }
 });
 
+test('Firestore REST field serialization round-trips nested room and wallet objects accurately', () => {
+  const sample = {
+    roomId: 'YK-54F792',
+    chapter: 31,
+    ratio: 1.5,
+    viewerEnabled: true,
+    pendingTurn: null,
+    tags: ['sala', 'cocina', 2],
+    flags: { hot_cinnamon_tea: true, deep_trust: false },
+    recentHistory: [{ chapter: 1, playerChoice: null, dialogue: 'Hola' }],
+    omitMe: undefined,
+  };
+  const fields = toFirestoreFields(sample);
+  assert.equal('omitMe' in fields, false);
+  const back = fromFirestoreFields(fields);
+  assert.deepEqual(back, {
+    roomId: 'YK-54F792',
+    chapter: 31,
+    ratio: 1.5,
+    viewerEnabled: true,
+    pendingTurn: null,
+    tags: ['sala', 'cocina', 2],
+    flags: { hot_cinnamon_tea: true, deep_trust: false },
+    recentHistory: [{ chapter: 1, playerChoice: null, dialogue: 'Hola' }],
+  });
+});
+
 test('Agent vs Agent (AI vs AI) cloud mode works headlessly with plk_ + agk_ and free character genders', async () => {
   const ctx = await startTestServer();
   const headlessHeaders = { 'Content-Type': 'application/json' };
@@ -293,6 +347,33 @@ test('Agent vs Agent (AI vs AI) cloud mode works headlessly with plk_ + agk_ and
   }
 });
 
+test('Firestore REST field serialization round-trips nested room and wallet objects accurately', () => {
+  const sample = {
+    roomId: 'YK-54F792',
+    chapter: 31,
+    ratio: 1.5,
+    viewerEnabled: true,
+    pendingTurn: null,
+    tags: ['sala', 'cocina', 2],
+    flags: { hot_cinnamon_tea: true, deep_trust: false },
+    recentHistory: [{ chapter: 1, playerChoice: null, dialogue: 'Hola' }],
+    omitMe: undefined,
+  };
+  const fields = toFirestoreFields(sample);
+  assert.equal('omitMe' in fields, false);
+  const back = fromFirestoreFields(fields);
+  assert.deepEqual(back, {
+    roomId: 'YK-54F792',
+    chapter: 31,
+    ratio: 1.5,
+    viewerEnabled: true,
+    pendingTurn: null,
+    tags: ['sala', 'cocina', 2],
+    flags: { hot_cinnamon_tea: true, deep_trust: false },
+    recentHistory: [{ chapter: 1, playerChoice: null, dialogue: 'Hola' }],
+  });
+});
+
 test('Viewer (view-only) mode can be toggled on/off, rotated, stays read-only, and never steals player slots', async () => {
   const ctx = await startTestServer();
   const browserHeaders = {
@@ -312,7 +393,8 @@ test('Viewer (view-only) mode can be toggled on/off, rotated, stays read-only, a
     })).json();
     assert.equal(created.ok, true);
     assert.equal(created.viewerEnabled, false);
-    assert.ok(created.viewerToken.startsWith('vwk_'));
+    assert.match(created.viewerToken, /^vwk_[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{12}$/);
+    assert.equal(/[0O1Il]/.test(created.viewerToken.slice(4)), false);
 
     // 1. Viewer blocked when disabled
     const blockedRes = await fetch(`${ctx.baseUrl}/api/coop?roomId=${created.roomId}&sinceSeq=0`, {
@@ -413,7 +495,7 @@ test('Viewer (view-only) mode can be toggled on/off, rotated, stays read-only, a
     assert.equal(oldRes.status, 401);
 
     const newRes = await fetch(`${ctx.baseUrl}/api/coop?roomId=${created.roomId}`, {
-      headers: { ...browserHeaders, Authorization: `Bearer ${rotated.viewerToken}` },
+      headers: { ...browserHeaders, Authorization: `Bearer ${rotated.viewerToken.toLowerCase()}` },
     });
     assert.equal(newRes.status, 200);
 
@@ -433,4 +515,31 @@ test('Viewer (view-only) mode can be toggled on/off, rotated, stays read-only, a
   } finally {
     await ctx.cleanup();
   }
+});
+
+test('Firestore REST field serialization round-trips nested room and wallet objects accurately', () => {
+  const sample = {
+    roomId: 'YK-54F792',
+    chapter: 31,
+    ratio: 1.5,
+    viewerEnabled: true,
+    pendingTurn: null,
+    tags: ['sala', 'cocina', 2],
+    flags: { hot_cinnamon_tea: true, deep_trust: false },
+    recentHistory: [{ chapter: 1, playerChoice: null, dialogue: 'Hola' }],
+    omitMe: undefined,
+  };
+  const fields = toFirestoreFields(sample);
+  assert.equal('omitMe' in fields, false);
+  const back = fromFirestoreFields(fields);
+  assert.deepEqual(back, {
+    roomId: 'YK-54F792',
+    chapter: 31,
+    ratio: 1.5,
+    viewerEnabled: true,
+    pendingTurn: null,
+    tags: ['sala', 'cocina', 2],
+    flags: { hot_cinnamon_tea: true, deep_trust: false },
+    recentHistory: [{ chapter: 1, playerChoice: null, dialogue: 'Hola' }],
+  });
 });

@@ -25,30 +25,178 @@ function createMemoryStore(initial = {}) {
   };
 }
 
+const crypto = require('crypto');
+
+function toFirestoreValue(val) {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { nullValue: null };
+    return Number.isInteger(val) && Number.isSafeInteger(val)
+      ? { integerValue: String(val) }
+      : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) return { arrayValue: { values: val.map(toFirestoreValue) } };
+  if (typeof val === 'object') return { mapValue: { fields: toFirestoreFields(val) } };
+  return { stringValue: String(val) };
+}
+
+function toFirestoreFields(obj) {
+  const fields = {};
+  if (!obj || typeof obj !== 'object') return fields;
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) fields[k] = toFirestoreValue(v);
+  }
+  return fields;
+}
+
+function fromFirestoreValue(v) {
+  if (!v || typeof v !== 'object') return null;
+  if ('nullValue' in v) return null;
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('stringValue' in v) return String(v.stringValue);
+  if ('timestampValue' in v) return String(v.timestampValue);
+  if ('arrayValue' in v) {
+    const vals = (v.arrayValue && v.arrayValue.values) || [];
+    return vals.map(fromFirestoreValue);
+  }
+  if ('mapValue' in v) {
+    return fromFirestoreFields((v.mapValue && v.mapValue.fields) || {});
+  }
+  return null;
+}
+
+function fromFirestoreFields(fields) {
+  const out = {};
+  if (!fields || typeof fields !== 'object') return out;
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = fromFirestoreValue(v);
+  }
+  return out;
+}
+
+function encodeDocPath(p) {
+  return String(p || '').split('/').filter(Boolean).map(encodeURIComponent).join('/');
+}
+
 let firestoreStore = null;
 function getFirestoreStore() {
   if (firestoreStore) return firestoreStore;
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
   const database = process.env.LEDGER_DATABASE || '(default)';   // proyecto Firebase aparte: yukiho-ledger
   if (!raw) throw new Error('falta FIREBASE_SERVICE_ACCOUNT');
-  const { initializeApp, getApps, cert } = require('firebase-admin/app');
-  const { initializeFirestore, getFirestore } = require('firebase-admin/firestore');
-  const app = getApps().find((a) => a.name === 'ledger') || initializeApp({ credential: cert(JSON.parse(raw)) }, 'ledger');
-  let db;
-  try {
-    db = database === '(default)'
-      ? initializeFirestore(app, { preferRest: true })
-      : initializeFirestore(app, { preferRest: true }, database);
-  } catch (_) {
-    db = database === '(default)' ? getFirestore(app) : getFirestore(app, database);
+  const sa = JSON.parse(raw);
+  const projectId = sa.project_id;
+  const tokenUri = sa.token_uri || 'https://oauth2.googleapis.com/token';
+  const docPrefix = `projects/${projectId}/databases/${database}/documents`;
+  const docsBase = `https://firestore.googleapis.com/v1/${docPrefix}`;
+
+  let cachedToken = null;
+  let tokenExpiresAt = 0;
+
+  async function getAccessToken() {
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (cachedToken && nowSec < tokenExpiresAt - 300) return cachedToken;
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({
+      iss: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/datastore',
+      aud: tokenUri,
+      iat: nowSec,
+      exp: nowSec + 3600,
+    })).toString('base64url');
+    const signInput = `${header}.${payload}`;
+    const sig = crypto.createSign('RSA-SHA256').update(signInput).sign(sa.private_key, 'base64url');
+    const assertion = `${signInput}.${sig}`;
+    const res = await fetch(tokenUri, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(assertion)}`,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) {
+      throw new Error(`OAuth token error (HTTP ${res.status}): ${await res.text().catch(() => '')}`);
+    }
+    const json = await res.json();
+    cachedToken = json.access_token;
+    tokenExpiresAt = nowSec + Number(json.expires_in || 3600);
+    return cachedToken;
   }
+
+  async function restJson(url, method, token, body = null) {
+    const res = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body !== null ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(10000),
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) {}
+    return { status: res.status, ok: res.ok, data, text };
+  }
+
   firestoreStore = {
-    db,
-    runTransaction(fn) {
-      return db.runTransaction(async (t) => fn({
-        get: async (p) => { const s = await t.get(db.doc(p)); return s.exists ? s.data() : null; },
-        set: (p, d) => { t.set(db.doc(p), d); },
-      }));
+    async runTransaction(fn) {
+      const token = await getAccessToken();
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const begin = await restJson(`${docsBase}:beginTransaction`, 'POST', token, { options: { readWrite: {} } });
+        if (!begin.ok || !begin.data || !begin.data.transaction) {
+          throw new Error(`Firestore beginTransaction failed (HTTP ${begin.status}): ${begin.text}`);
+        }
+        const txId = begin.data.transaction;
+        const writes = new Map();
+        const tx = {
+          async get(p) {
+            if (writes.has(p)) return structuredClone(writes.get(p));
+            const r = await restJson(`${docsBase}/${encodeDocPath(p)}?transaction=${encodeURIComponent(txId)}`, 'GET', token);
+            if (r.status === 404) return null;
+            if (!r.ok) {
+              throw new Error(`Firestore tx.get failed (HTTP ${r.status}): ${r.text}`);
+            }
+            return fromFirestoreFields((r.data && r.data.fields) || {});
+          },
+          set(p, d) {
+            writes.set(p, structuredClone(d));
+          },
+        };
+        let out;
+        try {
+          out = await fn(tx);
+        } catch (err) {
+          restJson(`${docsBase}:rollback`, 'POST', token, { transaction: txId }).catch(() => {});
+          throw err;
+        }
+        if (writes.size === 0) {
+          restJson(`${docsBase}:rollback`, 'POST', token, { transaction: txId }).catch(() => {});
+          return out;
+        }
+        const commitWrites = [];
+        for (const [p, d] of writes.entries()) {
+          commitWrites.push({
+            update: {
+              name: `${docPrefix}/${p}`,
+              fields: toFirestoreFields(d),
+            },
+          });
+        }
+        const committed = await restJson(`${docsBase}:commit`, 'POST', token, {
+          transaction: txId,
+          writes: commitWrites,
+        });
+        if (committed.status === 409 && attempt < 3) continue;
+        if (!committed.ok) {
+          throw new Error(`Firestore commit failed (HTTP ${committed.status}): ${committed.text}`);
+        }
+        return out;
+      }
+      throw new Error('Firestore transaction aborted after retries');
     },
   };
   return firestoreStore;
@@ -61,7 +209,7 @@ function getStore() {
   return getFirestoreStore();
 }
 
-module.exports = { createMemoryStore, getFirestoreStore, getStore };
+module.exports = { createMemoryStore, getFirestoreStore, getStore, toFirestoreFields, fromFirestoreFields };
 
 // Instancia compartida del libro mayor (las pruebas la reemplazan con _setLedger).
 let ledgerOverride = null;
