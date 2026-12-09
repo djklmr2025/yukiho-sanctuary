@@ -35,6 +35,7 @@ function getFirestoreStore() {
   const { getFirestore } = require('firebase-admin/firestore');
   const app = getApps().find((a) => a.name === 'ledger') || initializeApp({ credential: cert(JSON.parse(raw)) }, 'ledger');
   const db = database === '(default)' ? getFirestore(app) : getFirestore(app, database);
+  try { db.settings({ preferRest: true }); } catch (_) {}
   firestoreStore = {
     db,
     runTransaction(fn) {

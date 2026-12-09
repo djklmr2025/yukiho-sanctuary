@@ -367,14 +367,25 @@ async function getRoomState({ roomId, token, sinceSeq = 0 } = {}, storeOverride 
     const role = authenticateRole(room, token);
     room.presence = room.presence || {};
     room.chatStatus = room.chatStatus || {};
+    let shouldWrite = false;
     if (role === 'player') {
+      const prevSeen = Number(room.presence.playerLastSeenMs || 0);
+      const prevReadSeq = Number(room.chatStatus.playerReadSeq || 0);
+      const nextReadSeq = Math.max(prevReadSeq, Number(room.lastSeq || 0));
+      shouldWrite = (nowMs - prevSeen) >= 10000 || nextReadSeq > prevReadSeq;
       room.presence.playerLastSeenMs = nowMs;
-      room.chatStatus.playerReadSeq = Math.max(Number(room.chatStatus.playerReadSeq || 0), Number(room.lastSeq || 0));
+      room.chatStatus.playerReadSeq = nextReadSeq;
     } else {
+      const prevSeen = Number(room.presence.partnerLastSeenMs || 0);
+      const prevReadSeq = Number(room.chatStatus.partnerReadSeq || 0);
+      const nextReadSeq = Math.max(prevReadSeq, Number(room.lastSeq || 0));
+      shouldWrite = (nowMs - prevSeen) >= 10000 || nextReadSeq > prevReadSeq;
       room.presence.partnerLastSeenMs = nowMs;
-      room.chatStatus.partnerReadSeq = Math.max(Number(room.chatStatus.partnerReadSeq || 0), Number(room.lastSeq || 0));
+      room.chatStatus.partnerReadSeq = nextReadSeq;
     }
-    tx.set(`coop_rooms/${rid}`, room);
+    if (shouldWrite) {
+      tx.set(`coop_rooms/${rid}`, room);
+    }
     const snap = buildPublicSnapshot(room, nowMs);
     return {
       ok: true,
