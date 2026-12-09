@@ -32,10 +32,16 @@ function getFirestoreStore() {
   const database = process.env.LEDGER_DATABASE || '(default)';   // proyecto Firebase aparte: yukiho-ledger
   if (!raw) throw new Error('falta FIREBASE_SERVICE_ACCOUNT');
   const { initializeApp, getApps, cert } = require('firebase-admin/app');
-  const { getFirestore } = require('firebase-admin/firestore');
+  const { initializeFirestore, getFirestore } = require('firebase-admin/firestore');
   const app = getApps().find((a) => a.name === 'ledger') || initializeApp({ credential: cert(JSON.parse(raw)) }, 'ledger');
-  const db = database === '(default)' ? getFirestore(app) : getFirestore(app, database);
-  try { db.settings({ preferRest: true }); } catch (_) {}
+  let db;
+  try {
+    db = database === '(default)'
+      ? initializeFirestore(app, { preferRest: true })
+      : initializeFirestore(app, { preferRest: true }, database);
+  } catch (_) {
+    db = database === '(default)' ? getFirestore(app) : getFirestore(app, database);
+  }
   firestoreStore = {
     db,
     runTransaction(fn) {
