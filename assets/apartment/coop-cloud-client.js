@@ -83,8 +83,47 @@
     return `${window.location.origin}/?room=${encodeURIComponent(session.roomId)}&watch=${encodeURIComponent(session.viewerToken)}`;
   }
 
+  function renderCinemaTopBar() {
+    let bar = document.getElementById('ccCinemaTopBar');
+    if (!(isActive() && session.role === 'viewer')) {
+      if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+      return;
+    }
+    injectStyles();
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'ccCinemaTopBar';
+      bar.className = 'cc-cinema-topbar';
+      document.body.appendChild(bar);
+    }
+    const p1 = session.playerName || 'Jugador 1';
+    const p2 = session.partnerName || 'Yukiho';
+    const statusIcon = viewerRevoked
+      ? '<span title="Vista desactivada">🔒</span>'
+      : '<span class="cc-cinema-dot" title="En vivo"></span>';
+    bar.innerHTML = `
+      ${statusIcon}
+      <span><strong>${escapeHtmlLocal(session.roomId)}</strong> · ${escapeHtmlLocal(p1)} ↔ ${escapeHtmlLocal(p2)}</span>
+      <button type="button" id="ccCinemaZoomBtn" title="Cambiar zoom del mapa" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:12px;padding:0 2px;">🔭</button>
+      <button type="button" id="ccCinemaExitBtn" title="Salir de Solo Vista" style="background:none;border:none;color:#f472b6;cursor:pointer;font-size:12px;font-weight:700;padding:0 2px;">✕</button>
+    `;
+    const zoomBtn = bar.querySelector('#ccCinemaZoomBtn');
+    if (zoomBtn) {
+      zoomBtn.onclick = () => {
+        const t = document.querySelector('#aptMap .apt-toggle');
+        if (t) t.click();
+      };
+    }
+    const exitBtn = bar.querySelector('#ccCinemaExitBtn');
+    if (exitBtn) exitBtn.onclick = () => exitViewerMode();
+  }
+
   function syncViewerControlsLock() {
     const isViewer = isActive() && session.role === 'viewer';
+    if (isViewer) injectStyles();
+    if (document.body) {
+      document.body.classList.toggle('cc-cinema-viewer', isViewer);
+    }
     const opts = document.getElementById('optionsContainer');
     const bar = document.querySelector('.custom-action-bar');
     const prompt = document.getElementById('answerPrompt');
@@ -97,6 +136,11 @@
         prompt.textContent = `¿Qué le respondes a Yukiho, ${getProtagonistName()}?`;
       }
     }
+    if (isViewer) {
+      const logEl = document.getElementById('dialogLog');
+      if (logEl) logEl.scrollTop = logEl.scrollHeight;
+    }
+    renderCinemaTopBar();
   }
 
   function isLoopbackHost() {
@@ -152,6 +196,116 @@
       .cc-notice-badge { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .7px; color: #f9a8d4; background: rgba(244,114,182,.14); border: 1px solid rgba(244,114,182,.35); padding: 2px 7px; border-radius: 999px; margin-bottom: 5px; }
       .cc-notice-item { background: #090d16; border: 1px solid rgba(148,163,184,.2); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
       @keyframes ccFadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+      body.cc-cinema-viewer { background: #03050a !important; overflow-x: hidden; }
+      body.cc-cinema-viewer header,
+      body.cc-cinema-viewer .stats-bar,
+      body.cc-cinema-viewer .control-panel,
+      body.cc-cinema-viewer .visual-tabs,
+      body.cc-cinema-viewer #cinematicCard,
+      body.cc-cinema-viewer .visual-col > :not(#aptMap),
+      body.cc-cinema-viewer #aptMap .apt-head,
+      body.cc-cinema-viewer #aptMap .apt-tabs,
+      body.cc-cinema-viewer #aptMap .apt-scenes,
+      body.cc-cinema-viewer #aptMap .apt-logtitle,
+      body.cc-cinema-viewer #aptMap .apt-log { display: none !important; }
+      body.cc-cinema-viewer main {
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center;
+        justify-content: center;
+        max-width: 920px !important;
+        width: 100%;
+        min-height: 100vh;
+        margin: 0 auto !important;
+        padding: 44px 12px 12px !important;
+        gap: 10px !important;
+      }
+      body.cc-cinema-viewer .visual-col {
+        order: 1;
+        width: 100%;
+        display: flex !important;
+        align-items: center;
+        margin: 0 !important;
+      }
+      body.cc-cinema-viewer #aptMap {
+        display: flex !important;
+        width: 100%;
+        max-width: 820px;
+        background: #060913 !important;
+        border: 1px solid rgba(148,163,184,.16) !important;
+        border-radius: 16px !important;
+        padding: 8px !important;
+        box-shadow: 0 22px 60px rgba(0,0,0,.88) !important;
+      }
+      body.cc-cinema-viewer #aptMap .apt-view {
+        width: 100% !important;
+        max-height: 55vh !important;
+        object-fit: contain;
+        border-radius: 10px;
+        background: #05070e;
+      }
+      body.cc-cinema-viewer #aptMap .apt-label {
+        font-size: 11.5px;
+        color: #94a3b8;
+        padding-top: 2px;
+      }
+      body.cc-cinema-viewer .story-col {
+        order: 2;
+        width: 100%;
+        max-width: 820px;
+        margin: 0 !important;
+      }
+      body.cc-cinema-viewer #dialogLog {
+        min-height: 92px !important;
+        max-height: 29vh !important;
+        padding: 12px 18px !important;
+        background: rgba(5, 8, 16, 0.92) !important;
+        backdrop-filter: blur(10px);
+        border: 1px solid rgba(255,255,255,.1) !important;
+        border-radius: 14px !important;
+        box-shadow: 0 12px 36px rgba(0,0,0,.8) !important;
+        gap: 10px !important;
+      }
+      body.cc-cinema-viewer #dialogLog .msg-block { opacity: .55; padding-bottom: 8px; }
+      body.cc-cinema-viewer #dialogLog .msg-block:last-child { opacity: 1; border-bottom: none; padding-bottom: 2px; }
+      body.cc-cinema-viewer #dialogLog .msg-header { display: none !important; }
+      body.cc-cinema-viewer #dialogLog .narration { font-size: 14px; line-height: 1.55; color: #e2e8f0; text-align: center; }
+      body.cc-cinema-viewer #dialogLog .quote-yukiho,
+      body.cc-cinema-viewer #dialogLog .player-quote {
+        text-align: center;
+        border-left: none !important;
+        background: rgba(255,255,255,.04) !important;
+        border-radius: 10px !important;
+        padding: 8px 14px !important;
+        font-size: 15px !important;
+      }
+      .cc-cinema-topbar {
+        position: fixed;
+        top: 8px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 95;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: rgba(6, 10, 20, 0.85);
+        border: 1px solid rgba(148,163,184,.2);
+        backdrop-filter: blur(8px);
+        font-size: 11px;
+        color: #cbd5e1;
+        white-space: nowrap;
+        max-width: 95vw;
+      }
+      .cc-cinema-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #ef4444;
+        box-shadow: 0 0 8px #ef4444;
+        flex-shrink: 0;
+      }
     `;
     document.head.appendChild(style);
   }
@@ -298,22 +452,7 @@
     head.style.justifyContent = 'space-between';
 
     if (session.role === 'viewer') {
-      const p1 = session.playerName || 'Jugador 1';
-      const p2 = session.partnerName || 'Yukiho';
-      head.innerHTML = `
-        <span style="font-weight:700; color:#5eead4;">👁️ Solo Vista · Sala ${escapeHtmlLocal(session.roomId)} (${escapeHtmlLocal(p1)} ↔ ${escapeHtmlLocal(p2)})</span>
-        <span style="font-size:11px; color:#cbd5e1;">${escapeHtmlLocal(statusLine)}</span>
-      `;
-      const headBtns = document.createElement('div');
-      headBtns.className = 'cc-dock-row';
-      const exitBtn = document.createElement('button');
-      exitBtn.type = 'button';
-      exitBtn.className = 'cc-btn pink';
-      exitBtn.textContent = '🚪 Salir de Solo Vista';
-      exitBtn.onclick = () => exitViewerMode();
-      headBtns.append(exitBtn);
-      head.appendChild(headBtns);
-      dock.appendChild(head);
+      renderCinemaTopBar();
       return;
     }
 
@@ -632,9 +771,9 @@
             if (ev.scene.emote && window.ApartmentMap && typeof window.ApartmentMap.showEmote === 'function') {
               window.ApartmentMap.showEmote('yukiho', ev.scene.emote);
             }
-            if (ev.scene.dialogue) {
+            if (ev.scene.dialogue && session.role !== 'viewer') {
               showInGameToast({
-                badge: session.role === 'viewer' ? 'SOLO VISTA EN VIVO' : 'NOTIFICACIÓN DEL JUEGO',
+                badge: 'NOTIFICACIÓN DEL JUEGO',
                 title: `Yukiho en ${ROOM_LABELS[ev.scene.ubicacion && ev.scene.ubicacion.yukiho] || 'el departamento'}`,
                 body: ev.scene.dialogue.slice(0, 220),
                 sender: 'Yukiho (Personaje del Juego)',
@@ -817,12 +956,6 @@
       renderDock(data.chatStatus);
       startPolling();
       closeOverlay('coopCloudModal');
-      showInGameToast({
-        badge: 'SOLO VISTA EN VIVO',
-        title: `Viendo sala ${rid}`,
-        body: 'Estás en Modo Espectador: no ocupas slot ni envías acciones.',
-        sender: 'Sistema de La Bóveda de los Frágiles',
-      });
     } catch (err) {
       session = prev;
       try { sessionStorage.removeItem(VIEWER_STORAGE_KEY); } catch (_) {}
